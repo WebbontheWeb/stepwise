@@ -470,6 +470,26 @@
 
   // ---------- checks ----------
 
+  // An AI assistant drafting from a transcript writes "TODO: what should happen?" wherever it
+  // couldn't tell; "???" is the same thing written by hand. Both must be settled before ADO.
+  const TODO = /\bTODO\b|\?\?\?/;
+  const hasTodo = text => TODO.test(String(text || ''));
+  const STEP_TEXTS = [['action', 'action'], ['expected', 'expected result'], ['note', 'note']];
+
+  /** The fields of a step that still have a TODO, as [key, name] pairs. */
+  function stepTodos(s) {
+    return STEP_TEXTS.filter(([key]) => hasTodo(s[key]));
+  }
+
+  function lintTodos(item, add) {
+    if (hasTodo(item.title)) add('warn', 'The title has a TODO.');
+    if (hasTodo(item.description)) add('warn', 'The description has a TODO.');
+    if (hasTodo(item.preconditions)) add('warn', 'The preconditions have a TODO.');
+    item.steps.forEach((s, i) => {
+      for (const [, name] of stepTodos(s)) add('warn', `Step ${i + 1}'s ${name} has a TODO.`, s.id);
+    });
+  }
+
   function lintCase(project, c) {
     const issues = [];
     const add = (level, msg, step) => issues.push({ level, msg, step });
@@ -493,6 +513,7 @@
         } else if (a > b) add('error', `Step ${n} has its repeat range backwards.`, s.id);
       }
     });
+    lintTodos(c, add);
     for (const r of c.related) {
       if (r === c.id) add('warn', 'Test case is related to itself.');
       else if (!project.cases[r]) add('warn', `Related case "${r}" doesn't exist.`);
@@ -511,6 +532,7 @@
       if (!s.action.trim()) issues.push({ level: 'warn', msg: `Step ${i + 1} has no action.`, step: s.id });
       else if (!s.expected.trim()) issues.push({ level: 'warn', msg: `Step ${i + 1} has no expected result.`, step: s.id });
     });
+    lintTodos(b, (level, msg, step) => issues.push({ level, msg, step }));
     if (!blockUsage(project, b.id).length) issues.push({ level: 'info', msg: 'Not used by any test case.' });
     return issues;
   }
@@ -566,7 +588,7 @@
     CASE_FIELDS, STATES, stepId, slugify, uniqueSlug,
     inlineToHtml, inlineToPlain, parseCase, writeCase, parseBlock, writeBlock, parseSteps, writeSteps, rangeLabel,
     createProject, blockTitleFn, resolveReferences, newStep, relatedOf, blockUsage, coverage,
-    flatten, toGridTSV, toCSV, lintCase, lintBlock, worstLevel, diffLines,
+    flatten, toGridTSV, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Stepwise = api;

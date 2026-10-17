@@ -874,6 +874,7 @@
     state.picked.clear();
     state.anchor = null;
     state.copyFlash = null;
+    state.todoOk = null;
     setDrawer('side', false);
     LS.set('sw.sel', sel);
     if (state.mode === 'folder' && state.current) { state.current.sel = sel; saveFolders(); }
@@ -1114,10 +1115,71 @@
     if (count && item.kind === 'case') count.textContent = stepCountText(item);
     const issues = lintOf(item);
     document.querySelectorAll('#main .step').forEach(row => {
-      const level = S.worstLevel(issues.filter(i => i.step === row.dataset.id));
+      const mine = issues.filter(i => i.step === row.dataset.id);
+      const level = S.worstLevel(mine);
       const dot = row.querySelector('.gutter .dot');
-      if (dot) dot.className = `dot ${level === 'ok' || level === 'info' ? '' : level}`;
+      if (dot) { dot.className = `dot ${level === 'ok' || level === 'info' ? '' : level}`; dot.title = mine.map(x => x.msg).join('\n'); }
+      const step = item.steps.find(o => o.id === row.dataset.id);
+      row.classList.toggle('todo', !!step && S.stepTodos(step).length > 0);
     });
+    renderTodoCount(item);
+  }
+
+  // ---------- TODOs ----------
+  // An assistant drafting from a transcript writes "TODO: what should happen?" wherever you didn't
+  // say. Rows with one are highlighted, the steps heading counts them, and Next TODO (⌘⇧T) goes to
+  // each in turn and selects it, ready to type over.
+
+  const todoSteps = item => item.steps.filter(s => S.stepTodos(s).length);
+
+  function renderTodoCount(item) {
+    const el = $('#todo-count');
+    if (!el) return;
+    const n = item.steps.reduce((sum, s) => sum + S.stepTodos(s).length, 0);
+    if (el.dataset.n === String(n)) return; // unchanged: don't announce it again
+    el.dataset.n = n;
+    el.replaceChildren(...(n ? [
+      h('span', { class: 'todo-n' }, plural(n, 'TODO')),
+      h('button', { class: 'link todo-next', type: 'button', title: `Go to the next TODO (${MOD}${isMac ? '⇧' : 'Shift+'}T)`, onclick: nextTodo }, 'Next TODO'),
+    ] : []));
+  }
+
+  function nextTodo() {
+    const item = currentItem();
+    if (!item || (state.sel.kind !== 'case' && state.sel.kind !== 'block')) return;
+    const todos = todoSteps(item);
+    if (!todos.length) return toast('No TODOs left in this ' + (item.kind === 'case' ? 'test case' : 'block'));
+    // The first one after the step you're in, wrapping round to the top.
+    const here = document.activeElement?.closest?.('#main .step')?.dataset.id;
+    const at = item.steps.findIndex(s => s.id === here);
+    const s = todos.find(t => item.steps.indexOf(t) > at) || todos[0];
+    const [key] = S.stepTodos(s)[0];
+    const row = document.querySelector(`#main .step[data-id="${CSS.escape(s.id)}"]`);
+    const cell = row && (row.querySelector(`[data-key="${CSS.escape(`${s.id}:${key}`)}"]`) || row.querySelector('.rich, input, select'));
+    if (!cell) return;
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    cell.focus({ preventScroll: true });
+    selectTodoText(cell);
+  }
+
+  // Selects "TODO" (and what follows it on that line) in a field, so typing replaces it.
+  function selectTodoText(el) {
+    if (el.setSelectionRange) {
+      const m = el.value.match(/\bTODO\b[^\n]*|\?\?\?/);
+      if (m) el.setSelectionRange(m.index, m.index + m[0].length);
+      return;
+    }
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const m = n.nodeValue.match(/\bTODO\b.*|\?\?\?/);
+      if (!m) continue;
+      const r = document.createRange();
+      r.setStart(n, m.index);
+      r.setEnd(n, m.index + m[0].length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+      return;
+    }
   }
 
   // ---------- rendering: main ----------
@@ -1162,6 +1224,7 @@
         h('button', { class: 'btn primary', type: 'button', onclick: newCaseDialog }, icon('plus'), 'New test case')));
     }
     main.replaceChildren(item.kind === 'case' ? renderCase(item) : renderBlock(item));
+    renderTodoCount(item);
   }
 
   function field(label, control, cls) {
@@ -1379,20 +1442,22 @@
     return h('section', { 'aria-label': 'Steps' },
       h('div', { class: 'steps-head' },
         h('h2', {}, 'Steps'),
-        isCase ? h('span', { class: 'count', id: 'export-count' }, stepCountText(item)) : h('span', { class: 'count' }, plural(item.steps.length, 'step'))),
+        isCase ? h('span', { class: 'count', id: 'export-count' }, stepCountText(item)) : h('span', { class: 'count' }, plural(item.steps.length, 'step')),
+        h('span', { class: 'todo-count', id: 'todo-count', role: 'status' })),
       h('div', { class: 'colhead' }, h('span', {}, '#'), h('span', {}, 'Action'), h('span', {}, 'Expected result')),
       rows.length ? rows : h('div', { class: 'empty-steps' }, 'No steps yet.'),
       addBtns,
       h('p', { class: 'shortcuts' },
         h('span', {}, h('kbd', {}, `${MOD}↵`), ' new step'), h('span', {}, h('kbd', {}, `${MOD}B`), ' bold'), h('span', {}, h('kbd', {}, `${MOD}I`), ' italic'),
-        h('span', {}, h('kbd', {}, `${ALT}↑↓`), ' move'), h('span', {}, 'Click a step number to select steps')),
+        h('span', {}, h('kbd', {}, `${ALT}↑↓`), ' move'), h('span', {}, h('kbd', {}, `${MOD}${isMac ? '⇧' : 'Shift+'}T`), ' next TODO'),
+        h('span', {}, h('kbd', {}, `${MOD}\\`), ' focus'), h('span', {}, 'Click a step number to select steps')),
       state.picked.size ? renderSelBar(item) : null);
   }
 
   function renderStep(item, s, i, issues) {
     const picked = state.picked.has(s.id);
     const level = S.worstLevel(issues);
-    const row = h('div', { class: `step ${s.type}${picked ? ' picked' : ''}`, 'data-id': s.id });
+    const row = h('div', { class: `step ${s.type}${picked ? ' picked' : ''}${S.stepTodos(s).length ? ' todo' : ''}`, 'data-id': s.id });
 
     const gutter = h('div', { class: 'gutter' },
       h('span', { class: `dot ${level === 'ok' || level === 'info' ? '' : level}`, title: issues.map(x => x.msg).join('\n') || null }),
@@ -2001,18 +2066,55 @@
     return seq;
   }
 
-  function renderExport(c) {
+  // Where "Copy one cell at a time" is in a case: the cells, and the next one to copy.
+  function copyState(c) {
     const rows = S.flatten(P(), c, state.exportOpts);
     const seq = copySequence(c, rows);
     const pos = Math.min(state.copyPos[c.id] || 0, seq.length);
-    const next = seq[pos];
-    const setPos = (p, flash) => { state.copyPos[c.id] = p; state.copyFlash = flash || null; renderPanel(); };
+    return { rows, seq, pos, next: seq[pos] };
+  }
+  const cap = t => t[0].toUpperCase() + t.slice(1);
+  // A cell with a TODO is only copied on a second press, so one never lands in ADO unnoticed.
+  const todoOkKey = (c, pos, next) => `${c.id}\n${pos}\n${next.text}`;
+  const todoBlocks = (c, pos, next) => !!next && S.hasTodo(next.text) && state.todoOk !== todoOkKey(c, pos, next);
+
+  function setCopyPos(c, p, flash) {
+    state.copyPos[c.id] = p;
+    state.copyFlash = flash || null;
+    renderPanel();
+  }
+
+  // Copies the next cell and moves on. Empty cells are skipped. Returns 'todo' when it held back a
+  // cell with a TODO instead.
+  async function copyNext(c) {
+    const { pos, next } = copyState(c);
+    if (!next) return null;
+    if (!next.text) return setCopyPos(c, pos + 1, `Skipped ${next.label}: it’s empty.`);
+    if (todoBlocks(c, pos, next)) {
+      state.todoOk = todoOkKey(c, pos, next);
+      setCopyPos(c, pos, `${cap(next.label)} still has a TODO. Fix it first, or copy again to copy it anyway.`);
+      return 'todo';
+    }
+    if (await copyRich(next.text)) setCopyPos(c, pos + 1, `Copied ${next.label}.`);
+    return 'copied';
+  }
+
+  function copyButtonLabel(c, pos, next) {
+    if (!next.text) return `Skip ${next.label} (empty)`;
+    if (todoBlocks(c, pos, next)) return `${cap(next.label)} has a TODO`;
+    if (S.hasTodo(next.text)) return `Copy ${next.label} anyway`;
+    return `Copy ${next.label}`;
+  }
+
+  function renderExport(c) {
+    const { rows, seq, pos, next } = copyState(c);
+    const setPos = (p, flash) => setCopyPos(c, p, flash);
     const refresh = () => { renderPanel(); updateLiveLabels(); };
     const indexOf = key => seq.findIndex(s => s.key === key);
     const copyCell = (key, text, label) => {
       const i = indexOf(key);
       return h('button', {
-        class: `copycell${i === pos ? ' next' : ''}`, type: 'button', title: `Copy ${label}`,
+        class: `copycell${i === pos ? ' next' : ''}${S.hasTodo(text) ? ' todo' : ''}`, type: 'button', title: `Copy ${label}`,
         async onclick() {
           // Copying a cell by hand also moves "Copy next" to the cell after it.
           if (await copyRich(text)) setPos(i + 1, `Copied ${label}.`);
@@ -2022,17 +2124,14 @@
     const hasBlocks = c.steps.some(s => s.type === 'use');
     const hasRepeats = c.steps.some(s => s.type === 'repeat');
 
-    const copyNext = h('div', { class: 'copynext' },
+    const copyBox = h('div', { class: 'copynext' },
       h('div', { class: 'cn-head' }, h('h3', {}, 'Copy one cell at a time'), h('span', { class: 'count' }, `${pos} of ${seq.length}`)),
       h('p', { class: 'help' }, `For filling in a Test Case work item. Each click copies the next cell. Tip: after pasting, ${isMac ? '⌘Tab' : 'Alt+Tab'} back here and press Space.`),
       next
         ? h('button', {
-            class: 'btn primary cn-btn', type: 'button', 'data-key': 'copy-next',
-            async onclick() {
-              if (!next.text) return setPos(pos + 1, `Skipped ${next.label}: it’s empty.`);
-              if (await copyRich(next.text)) setPos(pos + 1, `Copied ${next.label}.`);
-            },
-          }, icon('copy'), next.text ? `Copy ${next.label}` : `Skip ${next.label} (empty)`)
+            class: `btn primary cn-btn${todoBlocks(c, pos, next) ? ' todo' : ''}`, type: 'button', 'data-key': 'copy-next',
+            onclick: () => copyNext(c),
+          }, icon('copy'), h('span', {}, copyButtonLabel(c, pos, next)))
         : h('p', { class: 'allgood' }, icon('check'), `All ${seq.length} cells done`),
       next && next.text ? richText(next.text, 'div', { class: 'cn-next' }) : null,
       state.copyFlash ? h('p', { class: 'cn-done', role: 'status' }, state.copyFlash) : null,
@@ -2046,7 +2145,7 @@
         h('p', { class: 'help' }, 'Steps are numbered the way ADO will number them, so “Repeat steps” stays correct.'),
         hasBlocks ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Blocks'), seg('blocks', [['inline', 'Write the steps out every time'], ['once', 'Write them out once, then “Repeat steps”'], ['name', 'One step naming the block']], refresh, true)) : null,
         hasRepeats ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Repeats'), seg('repeats', [['text', 'Say “Repeat steps 3–6”'], ['inline', 'Write the steps out again']], refresh)) : null,
-        copyNext,
+        copyBox,
         h('details', { class: 'bulk' },
         h('summary', {}, 'Send it all at once (needs Test Plans access)'),
         h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Title when pasting'), seg('titleRow', [['own', 'On its own row'], ['first', 'On the step 1 row']], refresh)),
@@ -2441,6 +2540,7 @@
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); flush(); }
     if ((e.metaKey || e.ctrlKey) && e.key === 'o' && !$('#dialog').open) { e.preventDefault(); setMenu(!menuOpen()); }
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === '\\' || e.code === 'Backslash') && !$('#dialog').open) { e.preventDefault(); toggleWriting(); }
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === 'KeyT' && !$('#dialog').open) { e.preventDefault(); nextTodo(); }
     if (e.key === 'Escape' && !$('#dialog').open) {
       if ($('.app').matches('.side-open, .panel-open')) { setDrawer('side', false); setDrawer('panel', false); }
       else if (state.picked.size) { state.picked.clear(); rerenderMain(); }

@@ -182,6 +182,12 @@ into cases in Stepwise's format, reuses your blocks, uses repeat steps where you
 sets `state: Design`, never invents an expected result (it writes `Expected: TODO: what should
 happen?` instead), and lists its open questions. It shows you the plan before writing any files.
 
+Stepwise finds those TODOs for you (and `???`, the hand-written kind). Steps with one are
+highlighted, Checks lists each one (so the case gets a warning dot in the sidebar), and the steps
+heading counts them. **Next TODO** (**⌘⇧T**, **Ctrl+Shift+T** on Windows and Linux) goes to each in
+turn and selects the TODO, ready to type over. Copy one cell at a time won't copy a cell with a
+TODO on the first press; press again to copy it anyway.
+
 ### Which links were checked where
 
 | | macOS | Windows | Linux |

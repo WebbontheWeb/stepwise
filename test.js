@@ -151,3 +151,17 @@ assert.strictEqual(yamlCase.priority, '1');
 assert.deepStrictEqual(S.parseCase('y', S.writeCase(yamlCase, bt)).tags, yamlCase.tags);
 assert.strictEqual(S.parseCase('t', '---\ntitle: Pay invoice #1234\n---\n').title, 'Pay invoice'); // YAML: " #" starts a comment
 console.log('yaml lists ok');
+
+// TODOs an AI assistant (or a person) left to settle are flagged, step by step
+const todo = S.parseCase('todo', `---\ntitle: Receipt photo\n---\n\n## Description\n\nTODO: which receipts?\n\n## Steps\n\n1. Take a photo \`#td01\`\n   Expected: The amount fills in. TODO: what if the date is in the future?\n2. ??? \`#td02\`\n   Expected: Saved\n3. Add it to my todo list \`#td03\`\n   Expected: TODOS stay lowercase-free\n`);
+const todoMsgs = S.lintCase(p, todo).filter(i => /TODO/.test(i.msg));
+assert.deepStrictEqual(todoMsgs.map(i => [i.level, i.msg, i.step]), [
+  ['warn', 'The description has a TODO.', undefined],
+  ['warn', "Step 1's expected result has a TODO.", 'td01'],
+  ['warn', "Step 2's action has a TODO.", 'td02'],
+]);
+assert.ok(S.hasTodo('TODO: x') && S.hasTodo('what now???') && !S.hasTodo('a todo list') && !S.hasTodo('TODOS') && !S.hasTodo(null));
+assert.deepStrictEqual(S.stepTodos({ action: 'Repeat', expected: '', note: 'as TODO' }).map(([k]) => k), ['note']);
+const todoBlock = S.parseBlock('tb', `---\ntitle: Block\n---\n\n## Steps\n\n1. Sign in \`#tb01\`\n   Expected: TODO\n`);
+assert.ok(S.lintBlock(p, todoBlock).some(i => i.msg === "Step 1's expected result has a TODO." && i.step === 'tb01'));
+console.log('todos ok');
