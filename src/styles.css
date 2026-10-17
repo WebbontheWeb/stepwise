@@ -136,6 +136,7 @@ h1, h2, h3 { text-wrap: balance; }
 }
 @media (max-width: 760px) {
   .only-tiny { display: inline-flex !important; }
+  .not-tiny { display: none !important; }
   .pill.demo { display: none; }
   .top .btn .t-label { display: none; }
   .top .btn { padding: 0 8px; }
@@ -411,6 +412,36 @@ select.mini { min-inline-size: 0; flex: 0 1 auto; }
 }
 .selbar .btn { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 30%, transparent); }
 .selbar .btn:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+
+/* ---------- copy mode ---------- */
+
+.copystrip {
+  position: sticky; bottom: 0; z-index: 6;
+  display: flex; align-items: center; gap: 4px; min-height: 48px; padding: 6px 10px 6px 12px;
+  border-top: 1px solid var(--line-2); background: var(--bg); box-shadow: 0 -4px 14px rgb(0 0 0 / .06);
+}
+.cs-count { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--sunken); color: var(--ink-2); font-size: 12.5px; font-weight: 620; font-variant-numeric: tabular-nums; }
+.cs-what { flex: 1; min-width: 0; margin: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--ink-2); }
+.cs-what b { color: var(--ink); font-weight: 650; }
+.cs-what.warn b { color: var(--warn); }
+.cs-what.done { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; white-space: normal; }
+.cs-copy { flex: none; }
+.cs-copy kbd { margin-left: 2px; border-color: color-mix(in srgb, currentColor 35%, transparent); background: transparent; color: inherit; }
+.copystrip .icon-btn:disabled { opacity: .35; cursor: default; background: transparent; }
+.copystrip .icon-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.cs-sep { width: 1px; height: 22px; margin: 0 4px; background: var(--line-2); }
+.ado-after { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.ado-after .mini { width: 10ch; }
+.cn-mode { margin: 0 0 10px; }
+.main.copying .selbar { bottom: 66px; }
+.main.copying .step, .main.copying .title-input { scroll-margin: 12px 0 64px; }
+.step.copysrc { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.title-input.copysrc, .case-summary.copysrc { background: var(--accent-soft); box-shadow: -6px 0 0 var(--accent-soft), 6px 0 0 var(--accent-soft), inset 3px 0 0 var(--accent); }
+@media (max-width: 760px) {
+  .copystrip { padding: 6px 8px; }
+  .cs-copy kbd { display: none; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* ---------- empty / coverage ---------- */
 

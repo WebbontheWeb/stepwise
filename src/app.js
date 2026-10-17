@@ -36,6 +36,8 @@
     target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     chevdown: '<path d="m7 10 5 5 5-5"/>',
+    chevleft: '<path d="m15 6-6 6 6 6"/>',
+    keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h1M10.5 10h1M14.5 10h1M17 10h.5M7 14h10"/>',
     pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/>',
     sidebar: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
@@ -994,8 +996,12 @@
       h('span', { class: 'save', id: 'save' }),
       h('div', { class: 'spacer' }),
       h('button', {
-        class: 'btn ghost', type: 'button', title: `Hide both side panels while you write (${MOD}\\)`, 'aria-pressed': String(writing()), onclick: toggleWriting,
+        class: 'btn ghost not-tiny', type: 'button', title: `Hide both side panels while you write (${MOD}\\)`, 'aria-pressed': String(writing()), onclick: toggleWriting,
       }, icon('focus'), h('span', { class: 't-label' }, 'Focus')),
+      h('button', {
+        class: 'btn ghost', type: 'button', title: 'Copy this case into ADO one cell at a time, side by side', 'aria-pressed': String(!!state.copyMode),
+        onclick: () => setCopyMode(!state.copyMode),
+      }, icon('copy'), h('span', { class: 't-label' }, 'Copy to ADO')),
       h('button', { class: 'btn ghost', type: 'button', title: 'Export CSV', onclick: exportDialog }, icon('download'), h('span', { class: 't-label' }, 'Export CSV')),
       h('button', { class: 'btn ghost', type: 'button', title: 'Open this folder in your AI assistant', onclick: aiDialog }, icon('sparkle'), h('span', { class: 't-label' }, 'Work with AI')),
       h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and export', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
@@ -1225,6 +1231,7 @@
     }
     main.replaceChildren(item.kind === 'case' ? renderCase(item) : renderBlock(item));
     renderTodoCount(item);
+    renderCopyStrip();
   }
 
   function field(label, control, cls) {
@@ -2058,8 +2065,8 @@
   function copySequence(c, rows) {
     const seq = [{ key: 'title', label: 'title', text: c.title }];
     rows.forEach((r, i) => {
-      seq.push({ key: `a${i}`, label: `step ${i + 1} action`, text: r.action });
-      seq.push({ key: `e${i}`, label: `step ${i + 1} expected result`, text: r.expected });
+      seq.push({ key: `a${i}`, label: `step ${i + 1} action`, text: r.action, src: r.src });
+      seq.push({ key: `e${i}`, label: `step ${i + 1} expected result`, text: r.expected, src: r.src });
     });
     const desc = [c.description, c.preconditions && `**Preconditions:**\n${c.preconditions}`].filter(Boolean).join('\n\n');
     if (desc) seq.push({ key: 'desc', label: 'description', text: desc });
@@ -2082,6 +2089,170 @@
     state.copyPos[c.id] = p;
     state.copyFlash = flash || null;
     renderPanel();
+    renderCopyStrip(true);
+  }
+
+  // Once every cell is in ADO, the new work item's ID goes into the case, so later exports update it.
+  function adoIdInput(c) {
+    return h('label', { class: 'ado-after' }, 'ADO ID of the new test case',
+      h('input', {
+        class: 'mini', value: c.ado_id, inputmode: 'numeric', placeholder: 'e.g. 4021', 'data-key': 'ado-after',
+        onchange(e) { c.ado_id = e.target.value.trim().replace(/^#/, ''); touch(c); rerenderMain(); renderSide(); },
+      }));
+  }
+
+  // ---------- copy mode ----------
+  // For filling in ADO with Stepwise beside it: a strip under the steps shows the next cell and
+  // marks the row it comes from. Two opt-in helpers: Keep on top (Stepwise stays above the browser)
+  // and a global shortcut that copies the next cell while you stay in ADO. Both stop when you leave
+  // copy mode, and Stepwise remembers whether you want them next time.
+
+  const copyPrefs = Object.assign({ onTop: false, shortcut: null }, LS.get('sw.copy', {}));
+  const saveCopyPrefs = () => LS.set('sw.copy', copyPrefs);
+  state.copyMode = false;
+  state.onTop = false;
+  state.shortcutOn = null; // the shortcut that's registered now
+
+  let support = null;
+  const shortcutSupport = async () => support || (support = await invoke('copy_shortcut_support')
+    .catch(() => ({ supported: false, reason: 'Global shortcuts aren’t available in this version of Stepwise.', shortcuts: [] })));
+
+  // "Control+Alt+Super+KeyC" as ⌃⌥⌘C on a Mac, Ctrl+Alt+Shift+C elsewhere.
+  function shortcutLabel(acc) {
+    const parts = acc.split('+');
+    const key = parts.pop().replace(/^(Key|Digit)/, '');
+    const mac = { Control: '⌃', Alt: '⌥', Shift: '⇧', Super: '⌘' }, pc = { Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Super: 'Win' };
+    return isMac ? parts.map(m => mac[m]).join('') + key : [...parts.map(m => pc[m]), key].join('+');
+  }
+
+  async function setCopyMode(on) {
+    const c = currentItem();
+    if (on && (!c || c.kind !== 'case')) return toast('Open a test case first.');
+    if (on === state.copyMode) return;
+    state.copyMode = on;
+    if (on) setDrawer('panel', false); // so the strip and the steps are in view
+    renderTop();
+    renderCopyStrip(true);
+    renderPanel();
+    if (on) {
+      await shortcutSupport(); // so the strip can say up front if there's no shortcut here
+      if (copyPrefs.onTop) await applyOnTop(true);
+      if (copyPrefs.shortcut) await applyShortcut(copyPrefs.shortcut);
+    } else {
+      if (state.onTop) await applyOnTop(false);
+      if (state.shortcutOn) await applyShortcut(null);
+    }
+    renderCopyStrip();
+  }
+
+  async function applyOnTop(on) {
+    try {
+      await invoke('set_on_top', { on });
+      state.onTop = on;
+    } catch (e) {
+      toast(`Couldn’t keep Stepwise on top: ${e}`);
+    }
+  }
+
+  async function applyShortcut(acc) {
+    try {
+      await invoke('set_copy_shortcut', { shortcut: acc });
+      state.shortcutOn = acc;
+      return true;
+    } catch (e) {
+      state.shortcutOn = null;
+      toast(String(e), { label: 'Change', run: shortcutDialog }, 10000);
+      return false;
+    }
+  }
+
+  async function toggleOnTop() {
+    copyPrefs.onTop = !copyPrefs.onTop;
+    saveCopyPrefs();
+    await applyOnTop(copyPrefs.onTop);
+    renderCopyStrip();
+  }
+
+  async function shortcutDialog() {
+    const sup = await shortcutSupport();
+    if (!sup.supported) {
+      await ask({
+        title: 'Copy without leaving ADO',
+        body: `${sup.reason} Use Copy in the strip instead, and turn on Keep on top so Stepwise stays above ADO.`,
+        buttons: [{ label: 'OK', value: 'ok', primary: true }],
+      });
+      return;
+    }
+    const sel = h('select', { class: 'field', 'aria-label': 'Shortcut' },
+      h('option', { value: '' }, 'Off'), sup.shortcuts.map(a => h('option', { value: a }, shortcutLabel(a))));
+    sel.value = copyPrefs.shortcut || sup.shortcuts[0];
+    const r = await ask({
+      title: 'Copy without leaving ADO',
+      body: h('div', {},
+        h('p', {}, 'With a global shortcut you can stay in ADO: press it to copy the next cell, paste, and press it again. Stepwise listens for this one shortcut only, and only while copy mode is on.'),
+        isMac ? null : h('p', { class: 'help' }, 'Some keyboard layouts type accented letters with Ctrl+Alt. If the shortcut gets in the way of typing, pick another one.')),
+      extra: [h('span', { class: 'lbl' }, 'Shortcut'), sel],
+      buttons: [{ label: 'Cancel' }, { label: 'Save', value: 'ok', primary: true }],
+    });
+    if (!r) return;
+    copyPrefs.shortcut = sel.value || null;
+    if (state.copyMode && !(await applyShortcut(copyPrefs.shortcut))) copyPrefs.shortcut = null;
+    saveCopyPrefs();
+    renderCopyStrip();
+    if (state.copyMode && copyPrefs.shortcut) toast(`Press ${shortcutLabel(copyPrefs.shortcut)} in ADO to copy the next cell.`, null, 5000);
+  }
+
+  // The global shortcut was pressed (probably in ADO).
+  async function onCopyShortcut() {
+    const c = currentItem();
+    if (!state.copyMode || !c || c.kind !== 'case') return;
+    // A cell with a TODO isn't copied: bring Stepwise forward so you see why.
+    if ((await copyNext(c)) === 'todo') invoke('bring_to_front').catch(() => {});
+  }
+
+  function renderCopyStrip(scroll) {
+    const main = $('#main');
+    main.querySelector('.copystrip')?.remove();
+    main.querySelectorAll('.copysrc').forEach(el => el.classList.remove('copysrc'));
+    const c = currentItem();
+    const on = state.copyMode && state.sel?.kind === 'case' && !!c;
+    main.classList.toggle('copying', on);
+    if (!on) return;
+    const { seq, pos, next } = copyState(c);
+    const held = next && todoBlocks(c, pos, next);
+    const btn = (ic, label, onclick, props = {}) => h('button', { class: 'icon-btn', type: 'button', title: label, 'aria-label': label, onclick, ...props }, icon(ic));
+    const shortcutTitle = support && !support.supported ? 'A copy shortcut isn’t available on this system. Why?'
+      : state.shortcutOn ? `Copy shortcut: ${shortcutLabel(state.shortcutOn)}. Change or turn it off` : 'Turn on a shortcut that copies the next cell from ADO';
+    main.append(h('div', { class: 'copystrip', role: 'region', 'aria-label': 'Copy into ADO' },
+      h('span', { class: 'cs-count', title: `${pos} of ${seq.length} cells copied` }, `${Math.min(pos + 1, seq.length)} / ${seq.length}`),
+      next
+        ? h('div', { class: `cs-what${S.hasTodo(next.text) ? ' warn' : ''}` },
+          h('b', {}, `${cap(next.label)}:`), ' ', next.text ? oneLine(next.text) : h('i', {}, 'empty, so it’s skipped'))
+        : h('div', { class: 'cs-what done' }, h('b', {}, `All ${seq.length} cells copied.`), ' ', adoIdInput(c)),
+      h('span', { class: 'sr-only', role: 'status' }, state.copyFlash || ''),
+      btn('chevleft', 'Back one cell', () => setCopyPos(c, pos - 1), { disabled: pos === 0 }),
+      next
+        ? h('button', {
+          class: `btn primary cs-copy${held ? ' todo' : ''}`, type: 'button', 'data-key': 'strip-copy',
+          title: held ? `${cap(next.label)} still has a TODO. Press again to copy it anyway` : `Copy ${next.label}`,
+          onclick: () => copyNext(c),
+        }, icon('copy'), held ? 'Has a TODO' : !next.text ? 'Skip' : S.hasTodo(next.text) ? 'Copy anyway' : 'Copy',
+          state.shortcutOn ? h('kbd', {}, shortcutLabel(state.shortcutOn)) : null)
+        : h('button', { class: 'btn', type: 'button', onclick: () => setCopyPos(c, 0) }, 'Start over'),
+      btn('chevron', 'Skip this cell', () => setCopyPos(c, pos + 1), { disabled: !next }),
+      h('span', { class: 'cs-sep' }),
+      btn('pin', 'Keep Stepwise on top of other windows', toggleOnTop, { 'aria-pressed': String(copyPrefs.onTop) }),
+      btn('keyboard', shortcutTitle, shortcutDialog, { 'aria-pressed': String(!!state.shortcutOn) }),
+      btn('x', 'Leave copy mode', () => setCopyMode(false))));
+    // Mark the row the next cell comes from.
+    const src = !next ? null
+      : next.key === 'title' ? main.querySelector('.title-input')
+        : next.key === 'desc' ? main.querySelector('.case-summary')
+          : next.src && main.querySelector(`.step[data-id="${CSS.escape(next.src)}"]`);
+    if (src) {
+      src.classList.add('copysrc');
+      if (scroll) src.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // Copies the next cell and moves on. Empty cells are skipped. Returns 'todo' when it held back a
@@ -2127,12 +2298,13 @@
     const copyBox = h('div', { class: 'copynext' },
       h('div', { class: 'cn-head' }, h('h3', {}, 'Copy one cell at a time'), h('span', { class: 'count' }, `${pos} of ${seq.length}`)),
       h('p', { class: 'help' }, `For filling in a Test Case work item. Each click copies the next cell. Tip: after pasting, ${isMac ? '⌘Tab' : 'Alt+Tab'} back here and press Space.`),
+      state.copyMode ? null : h('button', { class: 'btn small cn-mode', type: 'button', onclick: () => setCopyMode(true) }, icon('copy'), 'Copy side by side with ADO'),
       next
         ? h('button', {
             class: `btn primary cn-btn${todoBlocks(c, pos, next) ? ' todo' : ''}`, type: 'button', 'data-key': 'copy-next',
             onclick: () => copyNext(c),
           }, icon('copy'), h('span', {}, copyButtonLabel(c, pos, next)))
-        : h('p', { class: 'allgood' }, icon('check'), `All ${seq.length} cells done`),
+        : h('div', {}, h('p', { class: 'allgood' }, icon('check'), `All ${seq.length} cells done`), adoIdInput(c)),
       next && next.text ? richText(next.text, 'div', { class: 'cn-next' }) : null,
       state.copyFlash ? h('p', { class: 'cn-done', role: 'status' }, state.copyFlash) : null,
       h('div', { class: 'cn-actions' },
@@ -2528,6 +2700,7 @@
     document.addEventListener(type, e => { if (e.dataTransfer?.types?.includes('Files') && !e.defaultPrevented) e.preventDefault(); });
   }
   listen('workspace-changed', onExternalChanges);
+  listen('copy-next', onCopyShortcut);
   listen('watch-error', ({ root, error }) => {
     if (root === state.root && !state.watchWarned) toast(watchProblem(error), null, 12000);
   });

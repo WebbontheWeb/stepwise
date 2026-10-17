@@ -120,6 +120,21 @@ On a case's **Export** tab:
   needed). Each click copies the next cell (title, then each step's action and expected result,
   then the description) and moves on. Empty cells are skipped for you. After pasting, ⌘Tab (Alt+Tab)
   back and press Space to copy the next one.
+- **Copy to ADO** (top bar, or **Copy side by side with ADO** on the Export tab) is the same thing
+  for working with Stepwise next to ADO. A strip under the steps shows the next cell, with Back,
+  Copy and Skip, and the row it comes from is highlighted in the editor. When every cell is done,
+  type the new work item's ID into the strip and it's saved in the case. Two optional helpers, both
+  off until you turn them on in the strip and remembered for next time:
+  - **Keep on top** keeps Stepwise above other windows, so a narrow Stepwise can sit over the
+    browser.
+  - **A copy shortcut** copies the next cell from any app, so you never leave ADO: press it, paste,
+    Tab, press it again. Choose ⌃⌥⌘C, ⌃⌥⌘N or ⌃⌥⌘J on a Mac, or Ctrl+Alt+Shift+C, Ctrl+Alt+Shift+N or
+    Ctrl+Shift+F9 on Windows and Linux. Stepwise listens for that one shortcut only while copy mode
+    is on. Global shortcuts don't work on Linux desktops that use Wayland (Stepwise says so when you
+    try), and some Wayland desktops also ignore Keep on top.
+
+  A cell with a TODO is never copied on the first press: the strip (and, with the shortcut, Stepwise
+  coming to the front) tells you, and a second press copies it anyway.
 - **Copy for ADO grid**: in Test Plans, open the suite, switch to Grid view, click the first empty
   Title cell and paste.
 - **Click any cell** in the preview to copy just that cell.
@@ -245,7 +260,7 @@ duplicate titles) as you type.
 | `src/core.js` | File format, export, checks and diffs (no UI) |
 | `src/sample.js` | Fictional demo data |
 | `src/workspace.js` | The AGENTS.md, CLAUDE.md and commands added to test case folders, and the Work with AI prompts |
-| `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings and opening the AI assistant |
+| `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant, and copy mode's shortcut and Keep on top |
 | `test.js` | `node test.js` runs the format, export and workspace file tests; `cargo test` in `src-tauri/` runs the backend's |
 | `.github/workflows/` | CI, and release builds for macOS, Windows and Linux |
 

@@ -23,6 +23,8 @@ const textRows = S.flatten(p, c, { blocks: 'inline', repeats: 'text' });
 console.log(textRows.map((r, i) => `${i + 1}. ${r.action}  =>  ${r.expected}`).join('\n'));
 assert.strictEqual(textRows.length, 9);
 assert.strictEqual(textRows[8].action, 'Repeat steps 3–6 as the manager');
+// every row knows which of the case's steps it comes from (blocks and repeats included)
+assert.deepStrictEqual(S.flatten(p, c, { blocks: 'inline', repeats: 'inline' }).map(r => c.steps.findIndex(st => st.id === r.src)), [0, 0, 1, 1, 1, 2, 3, 4, 5, 5, 5, 5]);
 const inl = S.flatten(p, c, { blocks: 'inline', repeats: 'inline' });
 assert.strictEqual(inl.length, 12);
 const named = S.flatten(p, c, { blocks: 'name', repeats: 'text' });

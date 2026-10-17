@@ -386,6 +386,7 @@
    *             | 'once' (write them out the first time; later uses say "Repeat steps 3–5")
    *             | 'name' (one step naming the block)
    * opts.repeats: 'text' ("Repeat steps 4–6", numbered to match the export) | 'inline' (write them out again)
+   * Each row's `src` is the id of the case's step it comes from, so the editor can show it.
    */
   function flatten(project, c, opts = {}) {
     const blocks = opts.blocks || 'inline';
@@ -427,6 +428,7 @@
         }
       }
       span[s.id] = { start, end: out.length - 1 };
+      for (let i = start; i < out.length; i++) out[i] = { ...out[i], src: s.id };
     });
     return out;
   }

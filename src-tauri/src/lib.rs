@@ -1,4 +1,5 @@
 mod assistant;
+mod copymode;
 mod folders;
 mod workspace;
 
@@ -93,6 +94,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(workspace::Workspace::default())
         .manage(workspace::Allowed::default())
+        .manage(copymode::CopyShortcut::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !CAN_CLOSE.load(Ordering::SeqCst) {
@@ -125,6 +127,10 @@ pub fn run() {
             assistant::load_settings,
             assistant::save_settings,
             assistant::open_assistant,
+            copymode::copy_shortcut_support,
+            copymode::set_copy_shortcut,
+            copymode::set_on_top,
+            copymode::bring_to_front,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Stepwise")
