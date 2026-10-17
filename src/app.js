@@ -38,6 +38,13 @@
     chevdown: '<path d="m7 10 5 5 5-5"/>',
     pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/>',
+    sidebar: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
+    focus: '<path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+    checks: '<path d="M4 6.5l1.5 1.5L8 5.5M4 12.5 5.5 14 8 11.5M4 18.5 5.5 20 8 17.5M11 7h9M11 13h9M11 19h9"/>',
+    export: '<path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
+    pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
+    collapse: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M8 10l2 2-2 2"/>',
     grip: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
   };
   function icon(name) {
@@ -875,14 +882,82 @@
     renderPanel();
     $('#main').scrollTop = 0;
   }
-  // In narrow windows the sidebar and the details panel become slide-out drawers.
+  // ---------- layout ----------
+  // The sidebar and the details panel can each be hidden (remembered), and ⌘\ hides both for
+  // writing. A hidden panel leaves a slim rail with its tabs; clicking one slides the panel out over
+  // the editor. Narrower windows make them slide-out drawers whatever you chose: the sidebar at
+  // 1000 px and below, the panel at 1240 px and below (with the rail down to 760 px).
+
+  const WIDE_SIDE = matchMedia('(min-width: 1001px)');
+  const WIDE_PANEL = matchMedia('(min-width: 1241px)');
+  const ROOM_FOR_RAIL = matchMedia('(min-width: 761px)');
+  const layoutClass = name => $('.app').classList.contains(name);
+  state.layout = Object.assign({ sideHidden: false, panelHidden: false }, LS.get('sw.layout', {}));
+
+  function applyLayout() {
+    const app = $('.app');
+    const sideFloat = !WIDE_SIDE.matches;
+    const panelFloat = !WIDE_PANEL.matches || state.layout.panelHidden;
+    app.classList.toggle('side-float', sideFloat);
+    app.classList.toggle('side-hidden', !sideFloat && state.layout.sideHidden);
+    app.classList.toggle('panel-float', panelFloat);
+    app.classList.toggle('has-rail', panelFloat && ROOM_FOR_RAIL.matches);
+    if (!sideFloat) app.classList.remove('side-open');
+    if (!panelFloat) app.classList.remove('panel-open');
+  }
+
+  function setLayout(change) {
+    Object.assign(state.layout, change);
+    LS.set('sw.layout', state.layout);
+    applyLayout();
+    renderTop();
+    renderPanel();
+  }
+
+  const writing = () => state.layout.sideHidden && state.layout.panelHidden;
+  function toggleWriting() {
+    const on = !writing();
+    setDrawer('side', false);
+    setDrawer('panel', false);
+    setLayout({ sideHidden: on, panelHidden: on });
+  }
+
+  // The sidebar button: a drawer in narrow windows, otherwise show or hide the sidebar.
+  function toggleSide() {
+    if (layoutClass('side-float')) return toggleDrawer('side');
+    setLayout({ sideHidden: !state.layout.sideHidden });
+  }
+
+  // Slide-out drawers. Opening one moves focus into it; closing it puts focus back where it was.
+  let drawerReturn = null;
   function setDrawer(which, open) {
     const app = $('.app');
+    const was = app.classList.contains(`${which}-open`);
     if (open) app.classList.remove(which === 'side' ? 'panel-open' : 'side-open');
     app.classList.toggle(`${which}-open`, open);
+    if (open === was) return;
+    const el = which === 'side' ? $('.side') : $('#panel');
+    if (which === 'panel') renderRail();
+    if (open && app.classList.contains(`${which}-float`)) {
+      drawerReturn = document.activeElement;
+      (which === 'side' ? $('#search') : el.querySelector('.tab[aria-selected="true"]') || el.querySelector('button'))?.focus();
+    } else if (!open && el.contains(document.activeElement)) {
+      // The rail redraws its buttons, so go back to the one for this tab.
+      const back = drawerReturn && drawerReturn.isConnected && drawerReturn !== document.body ? drawerReturn
+        : $(`.app.has-rail #rail .rail-btn[data-tab="${state.tab}"]`) || $('#top .only-tiny');
+      back?.focus();
+      drawerReturn = null;
+    }
   }
   function toggleDrawer(which) {
     setDrawer(which, !$('.app').classList.contains(`${which}-open`));
+  }
+  function openPanelAt(tab) {
+    const open = layoutClass('panel-open') && state.tab === tab;
+    state.tab = tab;
+    LS.set('sw.tab', tab);
+    renderPanel();
+    setDrawer('panel', !open);
   }
 
   function selectFirst() {
@@ -909,14 +984,20 @@
       state.mode === 'demo' ? h('span', { class: 'pill demo', title: 'Changes are kept inside Stepwise only. Open a folder to save real files.' }, 'Demo') : null,
       icon('chevdown'));
     $('#top').replaceChildren(...[
-      h('button', { class: 'icon-btn only-narrow', type: 'button', title: 'Test cases', 'aria-label': 'Show test cases', onclick: () => toggleDrawer('side') }, icon('menu')),
+      h('button', {
+        class: 'icon-btn', type: 'button', title: 'Show or hide the test cases', 'aria-label': 'Test cases',
+        'aria-expanded': layoutClass('side-float') ? String(layoutClass('side-open')) : String(!state.layout.sideHidden), onclick: toggleSide,
+      }, icon('sidebar')),
       h('div', { class: 'brand' }, logo(), 'Stepwise'),
       proj,
       h('span', { class: 'save', id: 'save' }),
       h('div', { class: 'spacer' }),
+      h('button', {
+        class: 'btn ghost', type: 'button', title: `Hide both side panels while you write (${MOD}\\)`, 'aria-pressed': String(writing()), onclick: toggleWriting,
+      }, icon('focus'), h('span', { class: 't-label' }, 'Focus')),
       h('button', { class: 'btn ghost', type: 'button', title: 'Export CSV', onclick: exportDialog }, icon('download'), h('span', { class: 't-label' }, 'Export CSV')),
       h('button', { class: 'btn ghost', type: 'button', title: 'Open this folder in your AI assistant', onclick: aiDialog }, icon('sparkle'), h('span', { class: 't-label' }, 'Work with AI')),
-      h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and export', onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
+      h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and export', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
       iconBtn('gear', 'Settings', settingsDialog),
       state.mode === 'demo' ? h('button', { class: 'btn primary', type: 'button', title: 'Choose a folder to keep test cases in', onclick: () => openFolder() },
         icon('folder'), h('span', { class: 't-label' }, 'Open folder')) : null,
@@ -1724,28 +1805,61 @@
 
   // ---------- panel ----------
 
+  function panelTabs(item) {
+    if (!item) return [];
+    return item.kind === 'case' ? [['links', 'Links', 'link'], ['checks', 'Checks', 'checks'], ['export', 'Export', 'export']] : [['links', 'Used by', 'link'], ['checks', 'Checks', 'checks']];
+  }
+  function panelTab(item) {
+    const tabs = panelTabs(item);
+    return tabs.some(t => t[0] === state.tab) ? state.tab : 'links';
+  }
+
+  // The button at the end of the tab row: hide the docked panel, or keep or close the slid-out one.
+  function panelEdgeButton() {
+    if (!layoutClass('panel-float')) return iconBtn('collapse', `Hide this panel (${MOD}\\ hides both side panels)`, () => setLayout({ panelHidden: true }), 'tabs-end');
+    if (WIDE_PANEL.matches) return iconBtn('pin', 'Keep this panel open beside the editor', () => { setDrawer('panel', false); setLayout({ panelHidden: false }); }, 'tabs-end');
+    return iconBtn('x', 'Close this panel', () => setDrawer('panel', false), 'tabs-end');
+  }
+
   function renderPanel() {
     const panel = $('#panel');
     const item = currentItem();
-    if (!item) return panel.replaceChildren(renderProjectChecks());
-    const tabs = item.kind === 'case' ? [['links', 'Links'], ['checks', 'Checks'], ['export', 'Export']] : [['links', 'Used by'], ['checks', 'Checks']];
-    let tab = state.tab;
-    if (!tabs.some(t => t[0] === tab)) tab = 'links';
+    renderRail();
+    if (!item) return panel.replaceChildren(h('div', { class: 'tabs' }, h('span', { class: 'tabs-title' }, 'Checks'), panelEdgeButton()), renderProjectChecks());
+    const tabs = panelTabs(item);
+    const tab = panelTab(item);
     const issues = lintOf(item).filter(i => i.level !== 'info');
     const lvl = S.worstLevel(issues);
     const scroll = panel.scrollTop;
     const active = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     panel.replaceChildren(
-      h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label]) => h('button', {
-        class: 'tab', type: 'button', role: 'tab', 'aria-selected': k === tab ? 'true' : 'false',
-        onclick() { state.tab = k; LS.set('sw.tab', k); renderPanel(); },
-      }, label, k === 'checks' && issues.length ? h('span', { class: `n ${lvl}` }, issues.length) : null))),
-      h('div', { class: 'pbody', role: 'tabpanel' },
+      h('div', { class: 'tabs' },
+        h('div', { class: 'tablist', role: 'tablist', 'aria-label': 'Details' }, tabs.map(([k, label]) => h('button', {
+          class: 'tab', type: 'button', role: 'tab', id: `tab-${k}`, 'aria-selected': k === tab ? 'true' : 'false', 'aria-controls': 'panel-body',
+          onclick() { state.tab = k; LS.set('sw.tab', k); renderPanel(); },
+        }, label, k === 'checks' && issues.length ? h('span', { class: `n ${lvl}` }, issues.length) : null))),
+        panelEdgeButton()),
+      h('div', { class: 'pbody', role: 'tabpanel', id: 'panel-body', 'aria-labelledby': `tab-${tab}` },
         tab === 'links' ? (item.kind === 'case' ? renderLinks(item) : renderUsedBy(item))
           : tab === 'checks' ? renderChecks(item)
             : renderExport(item)));
     panel.scrollTop = scroll;
     if (active) panel.querySelector(`[data-key="${CSS.escape(active)}"]`)?.focus();
+  }
+
+  // Stands in for the hidden panel: one button per tab, with the Checks count.
+  function renderRail() {
+    const rail = $('#rail');
+    if (!rail) return;
+    const item = currentItem();
+    const open = layoutClass('panel-open');
+    const tabs = item ? panelTabs(item) : [['checks', 'Checks', 'checks']];
+    const issues = item ? lintOf(item).filter(i => i.level !== 'info') : [];
+    rail.replaceChildren(...tabs.map(([k, label, ic]) => h('button', {
+      class: 'rail-btn', type: 'button', title: label, 'data-tab': k, 'aria-label': k === 'checks' && issues.length ? `${label}: ${plural(issues.length, 'problem')}` : label,
+      'aria-controls': 'panel', 'aria-expanded': String(open && (item ? panelTab(item) : 'checks') === k),
+      onclick: () => openPanelAt(k),
+    }, icon(ic), k === 'checks' && issues.length ? h('span', { class: `n ${S.worstLevel(issues)}`, 'aria-hidden': 'true' }, issues.length) : null)));
   }
 
   function renderLinks(c) {
@@ -2290,6 +2404,8 @@
     $('#switcher .menu-item[aria-current="true"], #switcher .menu-item')?.focus();
   });
   window.addEventListener('resize', () => { if (menuOpen()) placeSwitcher(); });
+  for (const mq of [WIDE_SIDE, WIDE_PANEL, ROOM_FOR_RAIL]) mq.addEventListener('change', () => { applyLayout(); renderTop(); renderPanel(); });
+  applyLayout();
   // Without the popover API, close the folder menu on a click elsewhere or Escape.
   if (!hasPopover) {
     document.addEventListener('pointerdown', e => {
@@ -2321,6 +2437,7 @@
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); flush(); }
     if ((e.metaKey || e.ctrlKey) && e.key === 'o' && !$('#dialog').open) { e.preventDefault(); setMenu(!menuOpen()); }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === '\\' || e.code === 'Backslash') && !$('#dialog').open) { e.preventDefault(); toggleWriting(); }
     if (e.key === 'Escape' && !$('#dialog').open) {
       if ($('.app').matches('.side-open, .panel-open')) { setDrawer('side', false); setDrawer('panel', false); }
       else if (state.picked.size) { state.picked.clear(); rerenderMain(); }

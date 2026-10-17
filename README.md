@@ -86,6 +86,11 @@ This repository contains only the app and fictional demo data. Your test cases n
 - Under the title, a case's suite, state, priority, tags and area fold into one line, so the steps
   start near the top. Click it (or **All details…**) to edit them and the description; Stepwise
   remembers whether you leave the details open. The preconditions stay in view as one line.
+- **Focus** in the top bar (**⌘\\**, **Ctrl+\\** on Windows and Linux) hides both side panels so the
+  steps get the whole window, and brings them back. You can also hide each one on its own: the
+  sidebar button at the top left, and the button at the end of the details panel's tabs. A hidden
+  details panel leaves a slim rail with its tabs (and the number of problems Checks found); click
+  one to slide the panel out over the editor. Stepwise remembers what you hid.
 - **⌘↵** adds a step below, **⌥↑ / ⌥↓** moves a step, or drag the handle. On Windows and Linux use
   Ctrl and Alt.
 - **⌘B** and **⌘I** make text bold or italic in steps, expected results and descriptions. It's
@@ -124,8 +129,9 @@ Choose how blocks go out: written out every time, written out once with later us
 "Repeat steps 3–5", or as one step naming the block. Repeats either say "Repeat steps 3–6"
 (numbered to match what ADO receives) or are written out again.
 
-In narrow windows (say, side by side with ADO) the case list and the details panel slide in from
-the edges, so the Export tab and Copy next stay one click away.
+In narrower windows (say, side by side with ADO) the case list (at 1000 px and below) and the
+details panel (at 1240 px and below) slide in from the edges instead of taking room from the steps,
+so the Export tab stays one click away on the rail.
 
 After the first import, put the ADO ID into the case so later CSVs update it instead of creating
 a duplicate.
