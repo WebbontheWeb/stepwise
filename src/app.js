@@ -265,17 +265,20 @@
     if (state.mode === 'folder' && state.current && state.current.cases !== count) { state.current.cases = count; saveFolders(); }
   }
 
+  // In narrow windows only a dot shows (with the text as its tooltip), unless something's wrong.
+  // A conflict is a button: it's the way back to choosing a version after closing the question.
   function setSave(s) {
     state.saveState = s;
     const el = $('#save');
     if (!el) return;
-    el.className = 'save' + (s === 'error' || s === 'conflict' ? ' error' : '');
-    el.textContent = {
+    const text = {
       pending: 'Unsaved changes', saving: 'Saving…', saved: 'All changes saved',
       error: "Couldn't save. Trying again…", conflict: 'Changed on disk: choose a version',
     }[s];
-    el.onclick = s === 'conflict' ? resolveConflicts : null;
-    el.style.cursor = s === 'conflict' ? 'pointer' : '';
+    el.className = `save ${s}`;
+    el.title = text;
+    el.replaceChildren(h('span', { class: 'save-dot', 'aria-hidden': 'true' }),
+      s === 'conflict' ? h('button', { class: 'link save-text', type: 'button', onclick: resolveConflicts }, text) : h('span', { class: 'save-text' }, text));
   }
 
   // ---------- conflicts ----------
@@ -991,7 +994,7 @@
         class: 'icon-btn', type: 'button', title: 'Show or hide the test cases', 'aria-label': 'Test cases',
         'aria-expanded': layoutClass('side-float') ? String(layoutClass('side-open')) : String(!state.layout.sideHidden), onclick: toggleSide,
       }, icon('sidebar')),
-      h('div', { class: 'brand' }, logo(), 'Stepwise'),
+      h('div', { class: 'brand' }, logo(), h('span', { class: 'brand-name' }, 'Stepwise')),
       proj,
       h('span', { class: 'save', id: 'save' }),
       h('div', { class: 'spacer' }),

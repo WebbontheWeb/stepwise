@@ -5,7 +5,7 @@
   --sunken: #efefea;
   --ink: #1c1e21;
   --ink-2: #464a51;
-  --muted: #767b83;
+  --muted: #676c74;
   --line: #e4e4de;
   --line-2: #d2d2ca;
   --accent: #0d6e66;
@@ -19,7 +19,7 @@
   --repeat-line: #efd9b8;
   --error: #c2321c;
   --error-soft: #fdece9;
-  --warn: #a96f12;
+  --warn: #8a5a0c;
   --warn-soft: #fcf3df;
   --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 8px 28px rgb(0 0 0 / .10);
   --cols: 40px minmax(0, 1fr) minmax(0, 1fr);
@@ -51,6 +51,8 @@
     --warn-soft: #30271a;
     --shadow: 0 8px 30px rgb(0 0 0 / .45);
   }
+  /* The usual separators almost vanish on a dark background; step rows need to stay apart. */
+  .step { border-bottom-color: var(--line-2); }
 }
 
 * { box-sizing: border-box; }
@@ -121,7 +123,7 @@ h1, h2, h3 { text-wrap: balance; }
 .rail-btn { position: relative; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); cursor: pointer; }
 .rail-btn:hover, .rail-btn[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
 .rail-btn .n { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; }
-.rail-btn .n.error { background: var(--error); color: #fff; }
+.rail-btn .n.error { background: var(--error); color: var(--surface); }
 .rail-btn .n.warn { background: var(--warn); color: var(--surface); }
 
 @media (max-width: 1100px) {
@@ -136,6 +138,7 @@ h1, h2, h3 { text-wrap: balance; }
 }
 @media (max-width: 760px) {
   .only-tiny { display: inline-flex !important; }
+  .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .not-tiny { display: none !important; }
   .pill.demo { display: none; }
   .top .btn .t-label { display: none; }
@@ -182,7 +185,7 @@ h1, h2, h3 { text-wrap: balance; }
 }
 textarea.field { height: auto; padding: 7px 10px; field-sizing: content; min-block-size: 2lh; max-block-size: 18lh; resize: vertical; }
 .field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.field::placeholder, .cell::placeholder, .mini::placeholder { color: var(--muted); opacity: .75; }
+.field::placeholder, .cell::placeholder, .mini::placeholder { color: var(--muted); opacity: 1; }
 select.field { padding-right: 4px; }
 .lbl { display: block; font-size: 12px; font-weight: 550; color: var(--muted); margin-bottom: 4px; }
 
@@ -235,8 +238,18 @@ select.field { padding-right: 4px; }
 .dlg .steps-how ul { padding-left: 18px; margin: 6px 0 0; }
 .dlg .steps-how ul li { margin-bottom: 3px; }
 .pill.demo { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
-.save { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
-.save.error { color: var(--error); font-weight: 600; }
+/* Save status. Below 1100 px it's a dot with a tooltip, except a problem, which always says what's wrong. */
+.save { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.save-text { overflow: hidden; text-overflow: ellipsis; }
+.save .link.save-text { font-size: inherit; color: inherit; text-decoration: underline; }
+.save-dot { display: none; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--accent); }
+.save.pending .save-dot, .save.saving .save-dot { background: var(--muted); }
+.save.error, .save.conflict { flex: none; color: var(--error); font-weight: 600; }
+@media (max-width: 1100px) {
+  .save:not(.error):not(.conflict) .save-dot { display: block; }
+  .save:not(.error):not(.conflict) .save-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .top .proj { flex: 0 1 auto; }
+}
 .spacer { flex: 1; }
 
 /* ---------- sidebar ---------- */
@@ -275,7 +288,7 @@ select.field { padding-right: 4px; }
 
 .title-input { width: 100%; border: 0; background: transparent; padding: 2px 0; font-size: 21px; font-weight: 680; letter-spacing: -.015em; border-radius: 4px; }
 .title-input:focus { outline: none; box-shadow: 0 2px 0 var(--accent); }
-.title-input::placeholder { color: var(--muted); opacity: .6; }
+.title-input::placeholder { color: var(--muted); opacity: 1; }
 
 /* The one-line summary of the case's details, and the details themselves when opened. */
 .case-details { margin-top: 4px; }
@@ -371,7 +384,7 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px s
 .cell:focus { outline: none; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
 
 .rich { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
-.rich:empty::before { content: attr(data-placeholder); color: var(--muted); opacity: .75; pointer-events: none; }
+.rich:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
 .field.rich { height: auto; min-block-size: calc(2lh + 16px); max-block-size: 18lh; overflow: auto; padding: 7px 10px; }
 strong { font-weight: 680; }
 
@@ -493,7 +506,7 @@ select.mini { min-inline-size: 0; flex: 0 1 auto; }
 .tab:hover { color: var(--ink); }
 .tab[aria-selected="true"] { color: var(--ink); border-color: var(--accent); }
 .tab .n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; display: inline-grid; place-items: center; background: var(--sunken); color: var(--ink-2); }
-.tab .n.error { background: var(--error); color: #fff; }
+.tab .n.error { background: var(--error); color: var(--surface); }
 .tab .n.warn { background: var(--warn-soft); color: var(--warn); }
 .pbody { padding: 16px 16px 48px; }
 .psec { margin-bottom: 24px; }
