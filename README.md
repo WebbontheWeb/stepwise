@@ -91,8 +91,9 @@ This repository contains only the app and fictional demo data. Your test cases n
   sidebar button at the top left, and the button at the end of the details panel's tabs. A hidden
   details panel leaves a slim rail with its tabs (and the number of problems Checks found); click
   one to slide the panel out over the editor. Stepwise remembers what you hid.
-- **⌘↵** adds a step below, **⌥↑ / ⌥↓** moves a step, or drag the handle. On Windows and Linux use
-  Ctrl and Alt.
+- **⌘↵** adds a step below, **⌥↑ / ⌥↓** moves a step, or drag the handle left of its number. On
+  Windows and Linux use Ctrl and Alt. Hover a step (or Tab past its expected result) for insert,
+  duplicate and delete; they float over the row's corner and step aside while you type.
 - **⌘B** and **⌘I** make text bold or italic in steps, expected results and descriptions. It's
   saved as Markdown (`**bold**`) and survives a paste into ADO.
 - **Use block** inserts a reusable set of steps (like ADO Shared Steps, but easier to edit). Click

@@ -22,7 +22,7 @@
   --warn: #a96f12;
   --warn-soft: #fcf3df;
   --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 8px 28px rgb(0 0 0 / .10);
-  --cols: 58px minmax(0, 1fr) minmax(0, 1fr) 92px;
+  --cols: 40px minmax(0, 1fr) minmax(0, 1fr);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
@@ -140,8 +140,7 @@ h1, h2, h3 { text-wrap: balance; }
   .top .btn .t-label { display: none; }
   .top .btn { padding: 0 8px; }
   .doc { padding: 12px 16px 120px; }
-  :root { --cols: 44px minmax(0, 1fr) minmax(0, 1fr) 0; }
-  .tools { display: none; }
+  :root { --cols: 36px minmax(0, 1fr) minmax(0, 1fr); }
 }
 
 /* ---------- controls ---------- */
@@ -314,10 +313,10 @@ select.field { padding-right: 4px; }
 kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; background: var(--surface); color: var(--ink-2); }
 .shortcuts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 14px 0 0; color: var(--muted); font-size: 12px; }
 
-.colhead { display: grid; grid-template-columns: var(--cols); gap: 8px; padding: 0 8px 6px; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
-.colhead span:first-child { padding-left: 6px; }
+.colhead { display: grid; grid-template-columns: var(--cols); gap: 6px; padding: 0 6px 4px; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
+.colhead span:first-child { padding-left: 8px; }
 
-.step { display: grid; grid-template-columns: var(--cols); gap: 8px; align-items: start; padding: 6px 8px; border-bottom: 1px solid var(--line); position: relative; }
+.step { display: grid; grid-template-columns: var(--cols); gap: 6px; align-items: start; padding: 3px 6px; border-bottom: 1px solid var(--line); position: relative; }
 .step.use { background: var(--block-soft); }
 .step.repeat { background: var(--repeat-soft); }
 .step.picked { background: var(--accent-soft); }
@@ -327,22 +326,40 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px s
 .step.flash { animation: flash 1.4s ease-out; }
 @keyframes flash { from { background: var(--warn-soft); } }
 
-.gutter { display: flex; align-items: center; gap: 1px; padding-top: 3px; position: relative; }
-.num { min-width: 28px; height: 26px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-weight: 640; font-variant-numeric: tabular-nums; color: var(--ink-2); cursor: pointer; }
+/* The number selects the step; the drag handle hangs in the margin to its left, and the check dot
+   sits on the number's corner. */
+.gutter { display: flex; align-items: center; padding-top: 2px; position: relative; }
+.num { min-width: 30px; height: 26px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-weight: 640; font-variant-numeric: tabular-nums; color: var(--ink-2); cursor: pointer; }
 .num:hover { border-color: var(--line-2); background: var(--surface); }
 .step.picked .num { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.gutter .dot { position: absolute; left: -5px; top: 13px; width: 6px; height: 6px; box-shadow: none; }
-.grip { display: inline-grid; place-items: center; width: 20px; height: 26px; color: var(--muted); cursor: grab; opacity: 0; border-radius: 4px; }
+.gutter .dot { position: absolute; left: 26px; top: 3px; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--surface); }
+.gutter .dot:not(.error):not(.warn) { display: none; }
+.grip { position: absolute; left: -20px; top: 2px; display: grid; place-items: center; width: 16px; height: 26px; color: var(--muted); cursor: grab; opacity: 0; border-radius: 4px; }
+.grip .icon { width: 14px; height: 14px; }
 .grip:hover { background: var(--sunken); }
 .step:hover .grip, .step:focus-within .grip { opacity: 1; }
-.tools { display: flex; justify-content: flex-end; opacity: 0; transition: opacity .12s; padding-top: 2px; }
-.step:hover .tools, .step:focus-within .tools { opacity: 1; }
-@media (hover: none) { .grip, .tools { opacity: 1; } }
+
+/* Row tools float over the row's top right corner on hover, so they take no column. They step
+   aside while you type, and show when you Tab to them. */
+.tools {
+  position: absolute; top: 3px; right: 4px; z-index: 3;
+  display: flex; padding: 1px; border-radius: 7px; background: var(--surface); box-shadow: 0 0 0 1px var(--line-2), 0 2px 8px rgb(0 0 0 / .12);
+  opacity: 0; pointer-events: none; transition: opacity .12s;
+}
+.tools .icon-btn { width: 26px; height: 26px; }
+.step:hover > .tools, .tools:focus-within { opacity: 1; pointer-events: auto; }
+.main.typing .step:hover > .tools:not(:focus-within) { opacity: 0; pointer-events: none; }
+/* Touch screens can't hover: give the tools a column of their own. */
+@media (hover: none) {
+  :root { --cols: 40px minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .grip { opacity: 1; }
+  .tools { position: static; opacity: 1; pointer-events: auto; box-shadow: none; background: transparent; }
+}
 
 .cell {
   display: block; width: 100%; margin: 0;
-  padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent;
-  resize: none; field-sizing: content; min-block-size: calc(1lh + 12px); max-block-size: 24lh;
+  padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent;
+  resize: none; field-sizing: content; min-block-size: calc(1lh + 10px); max-block-size: 24lh; overflow: auto;
 }
 .cell:hover { border-color: var(--line-2); }
 .cell:focus { outline: none; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }

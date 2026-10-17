@@ -1380,7 +1380,7 @@
       h('div', { class: 'steps-head' },
         h('h2', {}, 'Steps'),
         isCase ? h('span', { class: 'count', id: 'export-count' }, stepCountText(item)) : h('span', { class: 'count' }, plural(item.steps.length, 'step'))),
-      h('div', { class: 'colhead' }, h('span', {}, '#'), h('span', {}, 'Action'), h('span', {}, 'Expected result'), h('span', {})),
+      h('div', { class: 'colhead' }, h('span', {}, '#'), h('span', {}, 'Action'), h('span', {}, 'Expected result')),
       rows.length ? rows : h('div', { class: 'empty-steps' }, 'No steps yet.'),
       addBtns,
       h('p', { class: 'shortcuts' },
@@ -2397,6 +2397,9 @@
 
   $('#search').addEventListener('input', e => { state.search = e.target.value; renderSide(); });
   $('#scrim').addEventListener('click', () => { setDrawer('side', false); setDrawer('panel', false); });
+  // The floating row tools step aside while you type, and come back when the mouse moves.
+  $('#main').addEventListener('keydown', e => { if (e.target.closest?.('.cell')) $('#main').classList.add('typing'); });
+  $('#main').addEventListener('mousemove', () => $('#main').classList.remove('typing'));
   $('#switcher').addEventListener('beforetoggle', e => { if (e.newState === 'open') renderSwitcher(); });
   $('#switcher').addEventListener('toggle', e => {
     if (e.newState !== 'open') return;
