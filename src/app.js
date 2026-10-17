@@ -96,6 +96,8 @@
     saveState: 'saved',
     drag: null,
     copyPos: {},
+    detailsOpen: LS.get('sw.details', false), // the case header's "All details" disclosure
+    freshItem: null, // a case or block just created here: its details start open
     review: new Map(), // path -> { before, after }: changes made outside the app, not reviewed yet
     disk: {}, // path -> text, as Stepwise last read or wrote it
     away: new Map(), // folder -> its disk texts when you switched away from it
@@ -861,6 +863,7 @@
 
   function select(sel) {
     state.sel = sel;
+    if (sel?.id !== state.freshItem) state.freshItem = null;
     state.picked.clear();
     state.anchor = null;
     state.copyFlash = null;
@@ -1164,9 +1167,63 @@
     }, options.map(([v, label]) => h('option', { value: v, selected: String(item[key]) === v }, label)));
   }
 
+  // The case's details (suite, state, description…) fold into one line of chips, so the steps start
+  // near the top. Open or closed is remembered; a brand-new or untitled case opens them.
+  function detailsDisclosure(item, chips, body) {
+    let shown = state.detailsOpen || state.freshItem === item.id || !item.title.trim();
+    const more = h('span', { class: 'sum-more' }, shown ? 'Hide details' : 'All details…');
+    const d = h('details', { class: 'case-details', open: shown },
+      h('summary', {
+        class: 'case-summary',
+        onclick(e) {
+          // Clicking a chip opens the details at that field.
+          const key = !d.open && e.target.closest('[data-field]')?.dataset.field;
+          if (key) requestAnimationFrame(() => d.querySelector(`[data-key="${key}"]`)?.focus());
+        },
+      }, chips, more),
+      body);
+    d.addEventListener('toggle', () => {
+      if (d.open === shown) return; // the toggle event for how it was rendered
+      shown = d.open;
+      state.detailsOpen = d.open;
+      if (!d.open && state.freshItem === item.id) state.freshItem = null;
+      LS.set('sw.details', d.open);
+      more.textContent = d.open ? 'Hide details' : 'All details…';
+    });
+    return d;
+  }
+  const sumChip = (text, field, label) => text ? h('span', { class: 'sum-chip', 'data-field': field, title: label }, text) : null;
+  const oneLine = md => S.inlineToPlain(md).split('\n').map(l => l.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean).join(' · ');
+
   function renderCase(c) {
     const suites = [...new Set(Object.values(P().cases).map(o => o.suite).filter(Boolean))].sort();
     const url = c.ado_id && adoUrl(c.ado_id);
+    const details = detailsDisclosure(c,
+      [sumChip(c.suite || 'No suite', 'suite', 'Suite'), sumChip(c.state, 'state', 'State'), sumChip(`Priority ${c.priority}`, 'priority', 'Priority'),
+        sumChip(c.tags.join(' · '), 'tags', 'Tags'), sumChip(c.area && `Area: ${c.area}`, 'area', 'Area path'),
+        sumChip(c.assigned && `Assigned: ${c.assigned}`, 'assigned', 'Assigned to')],
+      [h('div', { class: 'meta' },
+        field('Suite', h('span', {}, input(c, 'suite', { list: 'suite-list', placeholder: 'e.g. Expenses / Approvals' }),
+          h('datalist', { id: 'suite-list' }, suites.map(s => h('option', { value: s })))), 'wide'),
+        field('State', selectEl(c, 'state', S.STATES.map(s => [s, s]))),
+        field('Priority', selectEl(c, 'priority', [['1', '1 · Highest'], ['2', '2'], ['3', '3'], ['4', '4 · Lowest']])),
+        field('Area path', input(c, 'area', { placeholder: 'Project\\Area' }), 'wide'),
+        field('Assigned to', input(c, 'assigned', { placeholder: 'Name or email' })),
+        field('ADO ID', input(c, 'ado_id', { inputmode: 'numeric', placeholder: 'Add it after importing' })),
+        field('Tags', h('input', {
+          class: 'field', value: c.tags.join(', '), placeholder: 'comma, separated', 'data-key': 'tags',
+          oninput(e) { c.tags = e.target.value.split(/[,;]/).map(t => t.trim()).filter(Boolean); touch(c); },
+        }), 'wide')),
+      h('div', { class: 'text-fields' },
+        field('Description', textArea(c, 'description', 'What this case checks and why', 'Description')),
+        field('Preconditions', textArea(c, 'preconditions', 'Accounts, data and settings the steps assume', 'Preconditions')))]);
+    // Preconditions matter while writing steps, so a one-line version stays in view.
+    const pre = c.preconditions.trim() ? h('div', { class: 'pre-strip' },
+      h('b', {}, 'Preconditions:'), h('span', { class: 'clamp', title: S.inlineToPlain(c.preconditions) }, oneLine(c.preconditions)),
+      h('button', {
+        class: 'link', type: 'button', 'aria-label': 'Show preconditions',
+        onclick() { details.open = true; requestAnimationFrame(() => details.querySelector('[data-key="preconditions"]')?.focus()); },
+      }, 'Show')) : null;
     return h('div', { class: 'doc' },
       h('div', { class: 'doc-head' },
         h('span', { class: 'path', title: 'File name in your folder' }, `cases/${c.id}.md`),
@@ -1180,26 +1237,13 @@
         class: 'title-input', value: c.title, placeholder: 'Test case title', 'data-key': 'title', 'aria-label': 'Title',
         oninput(e) { c.title = e.target.value; touch(c); },
       }),
-      h('div', { class: 'meta' },
-        field('Suite', h('span', {}, input(c, 'suite', { list: 'suite-list', placeholder: 'e.g. Expenses / Approvals' }),
-          h('datalist', { id: 'suite-list' }, suites.map(s => h('option', { value: s })))), 'wide'),
-        field('State', selectEl(c, 'state', S.STATES.map(s => [s, s]))),
-        field('Priority', selectEl(c, 'priority', [['1', '1 · Highest'], ['2', '2'], ['3', '3'], ['4', '4 · Lowest']])),
-        field('Area path', input(c, 'area', { placeholder: 'Project\\Area' }), 'wide'),
-        field('Assigned to', input(c, 'assigned', { placeholder: 'Name or email' })),
-        field('ADO ID', input(c, 'ado_id', { inputmode: 'numeric', placeholder: 'Not in ADO yet' })),
-        field('Tags', h('input', {
-          class: 'field', value: c.tags.join(', '), placeholder: 'comma, separated', 'data-key': 'tags',
-          oninput(e) { c.tags = e.target.value.split(/[,;]/).map(t => t.trim()).filter(Boolean); touch(c); },
-        }), 'wide')),
-      h('div', { class: 'text-fields' },
-        field('Description', textArea(c, 'description', 'What this case checks and why', 'Description')),
-        field('Preconditions', textArea(c, 'preconditions', 'Accounts, data and settings the steps assume', 'Preconditions'))),
+      details, pre,
       renderSteps(c));
   }
 
   function renderBlock(b) {
     const users = S.blockUsage(P(), b.id);
+    const desc = oneLine(b.description);
     return h('div', { class: 'doc' },
       h('div', { class: 'doc-head' },
         h('span', { class: 'path' }, `blocks/${b.id}.md`),
@@ -1214,9 +1258,11 @@
         class: 'title-input', value: b.title, placeholder: 'Block name', 'data-key': 'title', 'aria-label': 'Block name',
         oninput(e) { b.title = e.target.value; touch(b, ...S.blockUsage(P(), b.id)); },
       }),
-      h('p', { class: 'help', style: 'margin-top:6px' }, 'Edits here show up in every test case that uses this block.'),
-      h('div', { class: 'text-fields', style: 'grid-template-columns:1fr' },
-        field('Description', textArea(b, 'description', 'When to use this block', 'Description'))),
+      h('p', { class: 'help block-help' }, 'Edits here show up in every test case that uses this block.'),
+      detailsDisclosure(b,
+        [h('span', { class: 'sum-text', 'data-field': 'description' }, desc ? [h('b', {}, 'Description: '), desc] : 'No description yet')],
+        h('div', { class: 'text-fields', style: 'grid-template-columns:1fr' },
+          field('Description', textArea(b, 'description', 'When to use this block', 'Description')))),
       renderSteps(b));
   }
 
@@ -1578,6 +1624,7 @@
     c.suite = suiteInput.value.trim();
     c.steps = [S.newStep('action', new Set())];
     P().cases[id] = c;
+    state.freshItem = id;
     touch(c);
     select({ kind: 'case', id });
     focusStep(c.steps[0].id);
@@ -1594,6 +1641,7 @@
     const id = S.uniqueSlug(r.text, usedIds(P().blocks));
     const b = { kind: 'block', id, title: r.text.trim(), description: '', steps: [S.newStep('action', new Set())] };
     P().blocks[id] = b;
+    state.freshItem = id;
     touch(b);
     select({ kind: 'block', id });
     focusStep(b.steps[0].id);

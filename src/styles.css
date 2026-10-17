@@ -85,7 +85,7 @@ h1, h2, h3 { text-wrap: balance; }
 .side-list { overflow: auto; padding: 2px 8px 32px; flex: 1; }
 .main { grid-column: 2; grid-row: 2; overflow: auto; min-width: 0; background: var(--surface); position: relative; }
 .panel { grid-column: -2 / -1; grid-row: 2; overflow: auto; border-left: 1px solid var(--line); }
-.doc { max-width: 1120px; margin: 0 auto; padding: 22px 32px 140px; }
+.doc { max-width: 1120px; margin: 0 auto; padding: 14px 24px 140px; }
 .doc { container-type: inline-size; }
 @container (max-width: 640px) { .meta { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
@@ -257,11 +257,29 @@ select.field { padding-right: 4px; }
 .tag { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--sunken); color: var(--ink-2); }
 .tag.ado { background: var(--accent-soft); color: var(--accent); font-weight: 600; text-decoration: none; }
 
-.title-input { width: 100%; border: 0; background: transparent; padding: 4px 0; font-size: 25px; font-weight: 680; letter-spacing: -.015em; border-radius: 4px; }
+.title-input { width: 100%; border: 0; background: transparent; padding: 2px 0; font-size: 21px; font-weight: 680; letter-spacing: -.015em; border-radius: 4px; }
 .title-input:focus { outline: none; box-shadow: 0 2px 0 var(--accent); }
 .title-input::placeholder { color: var(--muted); opacity: .6; }
 
-.meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 12px; margin: 12px 0 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+/* The one-line summary of the case's details, and the details themselves when opened. */
+.case-details { margin-top: 4px; }
+.case-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; padding: 2px 0; list-style: none; cursor: pointer; border-radius: 6px; }
+.case-summary::-webkit-details-marker { display: none; }
+.case-summary::marker { content: ''; }
+.sum-chip { max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 8px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); color: var(--ink-2); font-size: 12.5px; }
+.case-summary:hover .sum-chip { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); }
+.sum-text { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 13px; }
+.sum-more { color: var(--accent); font-size: 12.5px; font-weight: 560; white-space: nowrap; }
+.case-summary:hover .sum-more { text-decoration: underline; }
+.case-details[open] .sum-chip, .case-details[open] .sum-text { display: none; }
+.block-help { margin: 2px 0 0; }
+.pre-strip { display: flex; align-items: baseline; gap: 6px; margin-top: 8px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink-2); font-size: 13px; }
+.pre-strip b { flex: none; font-weight: 620; color: var(--ink); }
+.pre-strip .clamp { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pre-strip .link { flex: none; font-size: 12.5px; }
+.case-details[open] + .pre-strip { display: none; }
+
+.meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 12px; margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .meta .wide { grid-column: span 2; }
 .meta .lbl { margin-bottom: 1px; padding-left: 8px; font-size: 11.5px; }
 .meta .field { height: 30px; padding: 0 8px; border-color: transparent; background: transparent; }
@@ -274,7 +292,7 @@ select.field { padding-right: 4px; }
 
 /* ---------- steps ---------- */
 
-.steps-head { display: flex; align-items: baseline; gap: 12px; margin: 30px 0 6px; }
+.steps-head { display: flex; align-items: baseline; gap: 12px; margin: 16px 0 4px; }
 .steps-head h2 { font-size: 16px; margin: 0; }
 .count { color: var(--muted); font-size: 13px; }
 kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; background: var(--surface); color: var(--ink-2); }

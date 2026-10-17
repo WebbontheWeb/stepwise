@@ -83,6 +83,9 @@ This repository contains only the app and fictional demo data. Your test cases n
 
 ## Writing steps
 
+- Under the title, a case's suite, state, priority, tags and area fold into one line, so the steps
+  start near the top. Click it (or **All details…**) to edit them and the description; Stepwise
+  remembers whether you leave the details open. The preconditions stay in view as one line.
 - **⌘↵** adds a step below, **⌥↑ / ⌥↓** moves a step, or drag the handle. On Windows and Linux use
   Ctrl and Alt.
 - **⌘B** and **⌘I** make text bold or italic in steps, expected results and descriptions. It's
