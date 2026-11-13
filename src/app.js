@@ -593,12 +593,22 @@
   }
 
   function placeSwitcher() {
-    const menu = $('#switcher');
     const btn = $('#top .proj');
-    if (!btn) return;
-    const r = btn.getBoundingClientRect();
-    menu.style.top = `${r.bottom + 6}px`;
-    menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
+    if (btn) placeMenu($('#switcher'), btn, { gap: 6 });
+  }
+
+  // Popover menus sit under the control that opened them, or above it when it doesn't fit below
+  // (or under 200 px is left there) and there's more room above. Positioned by hand: WKWebView has
+  // no CSS anchor positioning. fit(space) can shrink the menu to the room on that side.
+  function placeMenu(menu, anchor, { gap = 4, fit, alignEnd } = {}) {
+    const r = anchor.getBoundingClientRect();
+    const below = innerHeight - r.bottom - gap - 8, above = r.top - gap - 8;
+    const up = above > below && (below < 200 || menu.offsetHeight > below);
+    if (fit) fit(up ? above : below);
+    const height = menu.offsetHeight;
+    menu.style.top = `${up ? Math.max(8, r.top - gap - height) : r.bottom + gap}px`;
+    const left = alignEnd ? r.right - menu.offsetWidth : r.left;
+    menu.style.left = `${Math.max(8, Math.min(left, innerWidth - menu.offsetWidth - 8))}px`;
   }
 
   // AGENTS.md, CLAUDE.md and the Claude commands tell AI assistants how test cases are written here
@@ -989,6 +999,7 @@
       h('span', { class: 'name' }, state.mode === 'folder' ? folderLabel(state.current) || baseName(state.root) : 'Sample project'),
       state.mode === 'demo' ? h('span', { class: 'pill demo', title: 'Changes are kept inside Stepwise only. Open a folder to save real files.' }, 'Demo') : null,
       icon('chevdown'));
+    // Tasks (copy, export, AI) first; then, past a divider, the view controls.
     $('#top').replaceChildren(...[
       h('button', {
         class: 'icon-btn', type: 'button', title: 'Show or hide the test cases', 'aria-label': 'Test cases',
@@ -999,17 +1010,19 @@
       h('span', { class: 'save', id: 'save' }),
       h('div', { class: 'spacer' }),
       h('button', {
-        class: 'btn ghost not-tiny', type: 'button', title: `Hide both side panels while you write (${MOD}\\)`, 'aria-pressed': String(writing()), onclick: toggleWriting,
-      }, icon('focus'), h('span', { class: 't-label' }, 'Focus')),
-      h('button', {
         class: 'btn ghost', type: 'button', title: 'Copy this case into ADO one cell at a time, side by side', 'aria-pressed': String(!!state.copyMode),
         onclick: () => setCopyMode(!state.copyMode),
       }, icon('copy'), h('span', { class: 't-label' }, 'Copy to ADO')),
       h('button', { class: 'btn ghost', type: 'button', title: 'Export CSV', onclick: exportDialog }, icon('download'), h('span', { class: 't-label' }, 'Export CSV')),
       h('button', { class: 'btn ghost', type: 'button', title: 'Open this folder in your AI assistant', onclick: aiDialog }, icon('sparkle'), h('span', { class: 't-label' }, 'Work with AI')),
       h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and export', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
+      h('span', { class: 'top-sep', 'aria-hidden': 'true' }),
+      h('button', {
+        class: 'icon-btn not-tiny', type: 'button', title: `Focus: hide both side panels while you write (${MOD}\\)`, 'aria-label': 'Focus',
+        'aria-pressed': String(writing()), onclick: toggleWriting,
+      }, icon('focus')),
       iconBtn('gear', 'Settings', settingsDialog),
-      state.mode === 'demo' ? h('button', { class: 'btn primary', type: 'button', title: 'Choose a folder to keep test cases in', onclick: () => openFolder() },
+      state.mode === 'demo' ? h('button', { class: 'btn', type: 'button', title: 'Choose a folder to keep test cases in', onclick: () => openFolder() },
         icon('folder'), h('span', { class: 't-label' }, 'Open folder')) : null,
     ].filter(Boolean));
     setSave(state.saveState);
@@ -1061,7 +1074,7 @@
       if (open) for (const c of list) {
         kids.push(h('button', {
           class: 'item', type: 'button', 'aria-current': cur.kind === 'case' && cur.id === c.id ? 'true' : null,
-          onclick: () => select({ kind: 'case', id: c.id }),
+          title: c.title || null, onclick: () => select({ kind: 'case', id: c.id }),
         }, h('span', { class: `dot ${S.worstLevel(lintOf(c))}`, title: lintTitle(lintOf(c)) }),
           h('span', { class: 't' }, c.title || 'Untitled test case'),
           pendingFor(c) ? updatedPill(c) : null,
@@ -1076,7 +1089,7 @@
       const uses = S.blockUsage(P(), b.id).length;
       kids.push(h('button', {
         class: 'item flat', type: 'button', 'aria-current': cur.kind === 'block' && cur.id === b.id ? 'true' : null,
-        onclick: () => select({ kind: 'block', id: b.id }),
+        title: b.title || null, onclick: () => select({ kind: 'block', id: b.id }),
       }, icon('block'), h('span', { class: 't' }, b.title || 'Untitled block'),
         pendingFor(b) ? updatedPill(b) : null,
         h('span', { class: 'm', title: `Used by ${plural(uses, 'test case')}` }, `${uses}×`)));
@@ -1165,7 +1178,7 @@
     const s = todos.find(t => item.steps.indexOf(t) > at) || todos[0];
     const [key] = S.stepTodos(s)[0];
     const row = document.querySelector(`#main .step[data-id="${CSS.escape(s.id)}"]`);
-    const cell = row && (row.querySelector(`[data-key="${CSS.escape(`${s.id}:${key}`)}"]`) || row.querySelector('.rich, input, select'));
+    const cell = row && (row.querySelector(`[data-key="${CSS.escape(`${s.id}:${key}`)}"]`) || row.querySelector('.rich, input, .pick'));
     if (!cell) return;
     row.scrollIntoView({ block: 'center', behavior: 'smooth' });
     cell.focus({ preventScroll: true });
@@ -1219,6 +1232,9 @@
   }
 
   function renderMain() {
+    // A picker or the shortcuts must never point at a row that's about to go.
+    closePicker(false);
+    setKeys(false);
     const sel = state.sel;
     const main = $('#main');
     if (sel && sel.kind === 'coverage') return main.replaceChildren(renderCoverage());
@@ -1335,7 +1351,7 @@
           const key = !d.open && e.target.closest('[data-field]')?.dataset.field;
           if (key) requestAnimationFrame(() => d.querySelector(`[data-key="${key}"]`)?.focus());
         },
-      }, chips, more),
+      }, h('span', { class: 'sum-line' }, chips, more)),
       body);
     d.addEventListener('toggle', () => {
       if (d.open === shown) return; // the toggle event for how it was rendered
@@ -1347,7 +1363,7 @@
     });
     return d;
   }
-  const sumChip = (text, field, label) => text ? h('span', { class: 'sum-chip', 'data-field': field, title: label }, text) : null;
+  const sumChip = (text, field, label) => text ? h('span', { class: 'sum-chip', 'data-field': field, title: `${label}: ${text}` }, h('span', {}, text)) : null;
   const oneLine = md => S.inlineToPlain(md).split('\n').map(l => l.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean).join(' · ');
 
   function renderCase(c) {
@@ -1355,7 +1371,7 @@
     const url = c.ado_id && adoUrl(c.ado_id);
     const details = detailsDisclosure(c,
       [sumChip(c.suite || 'No suite', 'suite', 'Suite'), sumChip(c.state, 'state', 'State'), sumChip(`Priority ${c.priority}`, 'priority', 'Priority'),
-        sumChip(c.tags.join(' · '), 'tags', 'Tags'), sumChip(c.area && `Area: ${c.area}`, 'area', 'Area path'),
+        sumChip(c.tags.join(', '), 'tags', 'Tags'), sumChip(c.area && `Area: ${c.area}`, 'area', 'Area path'),
         sumChip(c.assigned && `Assigned: ${c.assigned}`, 'assigned', 'Assigned to')],
       [h('div', { class: 'meta' },
         field('Suite', h('span', {}, input(c, 'suite', { list: 'suite-list', placeholder: 'e.g. Expenses / Approvals' }),
@@ -1374,7 +1390,7 @@
         field('Preconditions', textArea(c, 'preconditions', 'Accounts, data and settings the steps assume', 'Preconditions')))]);
     // Preconditions matter while writing steps, so a one-line version stays in view.
     const pre = c.preconditions.trim() ? h('div', { class: 'pre-strip' },
-      h('b', {}, 'Preconditions:'), h('span', { class: 'clamp', title: S.inlineToPlain(c.preconditions) }, oneLine(c.preconditions)),
+      h('b', {}, 'Preconditions'), h('span', { class: 'clamp', title: S.inlineToPlain(c.preconditions) }, oneLine(c.preconditions)),
       h('button', {
         class: 'link', type: 'button', 'aria-label': 'Show preconditions',
         onclick() { details.open = true; requestAnimationFrame(() => details.querySelector('[data-key="preconditions"]')?.focus()); },
@@ -1386,8 +1402,8 @@
           ? (url ? h('a', { class: 'tag ado', href: url, target: '_blank', rel: 'noopener' }, `ADO #${c.ado_id}`) : h('span', { class: 'tag ado' }, `ADO #${c.ado_id}`))
           : h('span', { class: 'tag' }, 'Not in ADO yet'),
         h('div', { class: 'acts' },
-          h('button', { class: 'btn ghost small', type: 'button', onclick: () => duplicateCase(c) }, icon('copy'), 'Duplicate'),
-          h('button', { class: 'btn ghost small danger', type: 'button', onclick: () => deleteCase(c) }, icon('trash'), 'Delete'))),
+          iconBtn('copy', 'Duplicate this test case', () => duplicateCase(c)),
+          iconBtn('trash', 'Delete this test case', () => deleteCase(c), 'danger'))),
       h('input', {
         class: 'title-input', value: c.title, placeholder: 'Test case title', 'data-key': 'title', 'aria-label': 'Title',
         oninput(e) { c.title = e.target.value; touch(c); },
@@ -1405,17 +1421,17 @@
         h('span', { class: 'tag' }, `Used by ${plural(users.length, 'test case')}`),
         h('div', { class: 'acts' },
           h('button', {
-            class: 'btn ghost small danger', type: 'button', disabled: users.length > 0,
-            title: users.length ? 'Remove this block from every test case before deleting it' : null,
+            class: 'icon-btn danger', type: 'button', disabled: users.length > 0, 'aria-label': 'Delete this block',
+            title: users.length ? 'Remove this block from every test case before deleting it' : 'Delete this block',
             onclick: () => deleteBlock(b),
-          }, icon('trash'), 'Delete'))),
+          }, icon('trash')))),
       h('input', {
         class: 'title-input', value: b.title, placeholder: 'Block name', 'data-key': 'title', 'aria-label': 'Block name',
         oninput(e) { b.title = e.target.value; touch(b, ...S.blockUsage(P(), b.id)); },
       }),
       h('p', { class: 'help block-help' }, 'Edits here show up in every test case that uses this block.'),
       detailsDisclosure(b,
-        [h('span', { class: 'sum-text', 'data-field': 'description' }, desc ? [h('b', {}, 'Description: '), desc] : 'No description yet')],
+        [h('span', { class: 'sum-text', 'data-field': 'description' }, desc ? [h('b', {}, 'Description'), desc] : 'No description yet')],
         h('div', { class: 'text-fields', style: 'grid-template-columns:1fr' },
           field('Description', textArea(b, 'description', 'When to use this block', 'Description')))),
       renderSteps(b));
@@ -1426,13 +1442,12 @@
     return n === c.steps.length ? plural(n, 'step') : `${plural(c.steps.length, 'step')} here · ${n} in ADO`;
   }
 
-  function optionLabel(item, i) {
+  // One line saying what a step does, for the repeat pickers.
+  function stepSummary(item, i) {
     const s = item.steps[i];
-    let t;
-    if (s.type === 'use') t = `Block: ${P().blocks[s.block]?.title || s.block || '?'}`;
-    else if (s.type === 'repeat') t = S.rangeLabel(item.steps, s.from, s.to);
-    else t = firstLine(s.action) || '(empty step)';
-    return `${i + 1}. ${clip(t, 30)}`;
+    if (s.type === 'use') return `Block: ${P().blocks[s.block]?.title || s.block || '?'}`;
+    if (s.type === 'repeat') return S.rangeLabel(item.steps, s.from, s.to);
+    return S.inlineToPlain(firstLine(s.action)) || '(empty step)';
   }
 
   function renderSteps(item) {
@@ -1442,13 +1457,17 @@
     const addBtns = h('div', { class: 'addbar' },
       h('button', { class: 'btn', type: 'button', onclick: () => insertStep(item, item.steps.length, 'action') }, icon('plus'), 'Step'),
       isCase && h('button', {
-        class: 'btn block', type: 'button', onclick: () => insertStep(item, item.steps.length, 'use'),
+        class: 'btn ghost block', type: 'button', onclick: () => insertStep(item, item.steps.length, 'use'),
         title: 'Insert all the steps of a reusable block',
       }, icon('block'), 'Use block'),
       isCase && h('button', {
-        class: 'btn repeat', type: 'button', disabled: !item.steps.length, onclick: () => insertRepeat(item),
+        class: 'btn ghost repeat', type: 'button', disabled: !item.steps.length, onclick: () => insertRepeat(item),
         title: 'Repeat earlier steps; the step numbers stay correct as you edit',
-      }, icon('repeat'), 'Repeat steps'));
+      }, icon('repeat'), 'Repeat steps'),
+      h('button', {
+        class: 'icon-btn addbar-end keys-btn', type: 'button', title: 'Keyboard shortcuts', 'aria-label': 'Keyboard shortcuts',
+        popovertarget: 'keys', 'aria-haspopup': 'dialog', onclick: hasPopover ? null : () => setKeys(!keysOpen()),
+      }, icon('keyboard')));
 
     return h('section', { 'aria-label': 'Steps' },
       h('div', { class: 'steps-head' },
@@ -1458,11 +1477,29 @@
       h('div', { class: 'colhead' }, h('span', {}, '#'), h('span', {}, 'Action'), h('span', {}, 'Expected result')),
       rows.length ? rows : h('div', { class: 'empty-steps' }, 'No steps yet.'),
       addBtns,
-      h('p', { class: 'shortcuts' },
-        h('span', {}, h('kbd', {}, `${MOD}↵`), ' new step'), h('span', {}, h('kbd', {}, `${MOD}B`), ' bold'), h('span', {}, h('kbd', {}, `${MOD}I`), ' italic'),
-        h('span', {}, h('kbd', {}, `${ALT}↑↓`), ' move'), h('span', {}, h('kbd', {}, `${MOD}${isMac ? '⇧' : 'Shift+'}T`), ' next TODO'),
-        h('span', {}, h('kbd', {}, `${MOD}\\`), ' focus'), h('span', {}, 'Click a step number to select steps')),
       state.picked.size ? renderSelBar(item) : null);
+  }
+
+  // The keyboard shortcuts, behind the keyboard button at the end of the add bar.
+  function renderKeys() {
+    const row = (label, key) => h('div', { class: 'key-row' }, h('span', {}, label), h('kbd', {}, key));
+    $('#keys').replaceChildren(
+      h('div', { class: 'menu-head' }, 'Keyboard shortcuts'),
+      row('New step', `${MOD}↵`), row('Bold', `${MOD}B`), row('Italic', `${MOD}I`), row('Move step', `${ALT}↑↓`),
+      row('Next TODO', `${MOD}${isMac ? '⇧' : 'Shift+'}T`), row('Focus mode', `${MOD}\\`),
+      h('p', { class: 'menu-note foot' }, 'Click a step number to select steps; Shift-click selects a range.'));
+  }
+  const keysOpen = () => (hasPopover ? $('#keys').matches(':popover-open') : $('#keys').classList.contains('open'));
+  function placeKeys() {
+    const btn = $('#main .keys-btn');
+    if (btn) placeMenu($('#keys'), btn, { alignEnd: true });
+  }
+  function setKeys(open) {
+    const menu = $('#keys');
+    if (open === keysOpen()) return;
+    if (hasPopover) return open ? menu.showPopover() : menu.hidePopover();
+    menu.classList.toggle('open', open);
+    if (open) placeKeys();
   }
 
   function renderStep(item, s, i, issues) {
@@ -1489,56 +1526,68 @@
       iconBtn('trash', 'Delete step', () => deleteSteps(item, [s.id]), 'danger'));
 
     let left, right, sub = null;
+    const expandBtn = (open, what) => h('button', {
+      class: 'expand', type: 'button', 'aria-expanded': open ? 'true' : 'false', 'data-key': `${s.id}:expand`,
+      'aria-label': `${open ? 'Hide' : 'Show'} ${what}`, title: `${open ? 'Hide' : 'Show'} ${what}`,
+      onclick() { toggleExpand(s.id); },
+    }, icon('chevron'));
     if (s.type === 'use') {
       const b = P().blocks[s.block];
+      const missing = !!s.block && !b;
       const open = state.expanded.has(s.id);
-      left = h('div', { class: 'ref' },
-        h('span', { class: 'badge block' }, icon('block'), 'Block'),
-        h('select', {
-          class: 'mini', 'data-key': `${s.id}:block`, 'aria-label': `Step ${i + 1} block`,
-          onchange(e) { s.block = e.target.value; touch(item); rerenderMain(); },
-        }, h('option', { value: '', selected: !s.block }, 'Choose a block…'),
-          sortedBlocks().map(o => h('option', { value: o.id, selected: o.id === s.block }, o.title)),
-          s.block && !b ? h('option', { value: s.block, selected: true }, `Missing: ${s.block}`) : null),
-        b && h('button', {
-          class: 'expand', type: 'button', 'aria-expanded': open ? 'true' : 'false',
-          onclick() { toggleExpand(s.id); },
-        }, icon('chevron'), plural(b.steps.length, 'step')),
-        b && h('button', { class: 'link', type: 'button', style: 'font-size:12.5px', onclick: () => select({ kind: 'block', id: b.id }) }, 'Edit block'));
-      if (b) left.classList.add('span2');
-      right = b ? null : h('div', { class: 'ref-note' }, 'Choose which block’s steps go here.');
+      const usage = id => S.blockUsage(P(), id).length;
+      const trigger = picker({
+        key: `${s.id}:block`, value: s.block || '', what: 'block',
+        label: b ? b.title || 'Untitled block' : missing ? `Missing block: ${s.block}` : 'Choose a block…',
+        ariaLabel: `Step ${i + 1} block: ${b ? b.title || 'Untitled block' : missing ? `missing (${s.block})` : 'none chosen'}`,
+        options: () => [
+          ...(missing ? [{ value: s.block, title: s.block, meta: 'Missing file', error: true }] : []),
+          ...sortedBlocks().map(o => ({ value: o.id, title: o.title || 'Untitled block', meta: `${plural(o.steps.length, 'step')} · ${usage(o.id)}×` })),
+        ],
+        empty: 'No step blocks yet.', placeholder: 'Find a block…', listLabel: 'Step blocks',
+        footer: { label: 'New step block…', run: newBlockDialog },
+        onPick(v) { if (v === s.block) return; s.block = v; touch(item); rerenderMain(); },
+      });
+      left = h('div', { class: 'refcol span2' },
+        h('div', { class: `ref${missing ? ' missing' : ''}` },
+          b ? expandBtn(open, 'the block’s steps') : null,
+          icon('block'),
+          trigger,
+          b ? h('span', { class: 'ref-count' }, plural(b.steps.length, 'step')) : null,
+          b ? iconBtn('pencil', 'Edit this block', () => select({ kind: 'block', id: b.id })) : null));
       if (b && open) sub = h('div', { class: 'sub' }, b.steps.length
         ? b.steps.map((bs, j) => subRow(`${i + 1}.${j + 1}`, bs.action, bs.expected))
         : h('div', { class: 'subrow' }, h('span', {}), h('span', { class: 'none' }, 'This block has no steps yet.')));
     } else if (s.type === 'repeat') {
-      const earlier = item.steps.slice(0, i);
       const open = state.expanded.has(s.id);
-      const opts = (val, placeholder) => [
-        h('option', { value: '', selected: !val }, placeholder),
-        earlier.map((o, j) => h('option', { value: o.id, selected: o.id === val, title: optionLabel(item, j) }, String(j + 1))),
-      ];
-      left = h('div', { class: 'ref' },
-        h('span', { class: 'badge repeat' }, icon('repeat'), 'Repeat'),
-        h('span', { class: 'word' }, 'steps'),
-        h('select', {
-          class: 'mini', 'data-key': `${s.id}:from`, 'aria-label': `Step ${i + 1} repeat from`,
-          onchange(e) {
-            s.from = e.target.value;
+      const stepPicker = (end, onPick) => {
+        const val = s[end];
+        const at = item.steps.findIndex(o => o.id === val);
+        const valid = at >= 0 && at < i;
+        return picker({
+          key: `${s.id}:${end}`, value: valid ? val : '', what: 'step', numeric: true,
+          label: valid ? String(at + 1) : '–',
+          ariaLabel: `Step ${i + 1} repeat ${end === 'from' ? 'from' : 'through'}: ${valid ? `step ${at + 1}` : 'none chosen'}`,
+          options: () => item.steps.slice(0, i).map((o, j) => ({ value: o.id, n: String(j + 1), title: stepSummary(item, j) })),
+          empty: 'No earlier steps.', placeholder: 'Step number or text', listLabel: 'Earlier steps',
+          onPick,
+        });
+      };
+      left = h('div', { class: 'refcol' },
+        h('div', { class: 'ref' },
+          s.from && s.to ? expandBtn(open, 'the repeated steps') : null,
+          icon('repeat'),
+          h('span', { class: 'word' }, 'Repeat steps'),
+          stepPicker('from', v => {
+            s.from = v;
             const a = item.steps.findIndex(o => o.id === s.from), b = item.steps.findIndex(o => o.id === s.to);
             if (!s.to || b < a) s.to = s.from;
             touch(item); rerenderMain();
-          },
-        }, opts(s.from, '–')),
-        h('span', { class: 'word' }, 'to'),
-        h('select', {
-          class: 'mini', 'data-key': `${s.id}:to`, 'aria-label': `Step ${i + 1} repeat through`,
-          onchange(e) { s.to = e.target.value; touch(item); rerenderMain(); },
-        }, opts(s.to, '–')),
-        s.from && s.to && h('button', {
-          class: 'expand', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick() { toggleExpand(s.id); },
-        }, icon('chevron'), open ? 'Hide steps' : 'Show steps'),
+          }),
+          h('span', { class: 'word' }, 'to'),
+          stepPicker('to', v => { s.to = v; touch(item); rerenderMain(); })),
         h('input', {
-          class: 'mini note', value: s.note, placeholder: 'Note, e.g. as a manager', 'data-key': `${s.id}:note`, 'aria-label': `Step ${i + 1} note`,
+          class: 'cell note', value: s.note, placeholder: 'Add a note, e.g. as a manager', 'data-key': `${s.id}:note`, 'aria-label': `Step ${i + 1} note`,
           oninput(e) { s.note = e.target.value; touch(item); },
         }));
       right = stepArea(item, s, i, 'expected', 'Expected result (leave blank for “same results”)');
@@ -1630,6 +1679,161 @@
     rerenderMain();
   }
 
+  // ---------- picker ----------
+  // Chooses the block on a block row, and the first and last step on a repeat row. The trigger is
+  // a button that reads like the row's text; it opens a filterable list in the shared #picker
+  // popover. Focus stays in the filter box: the arrow keys move the active option
+  // (aria-activedescendant), Enter picks it, Escape closes without changing anything.
+  // #picker is popover="manual": it gets the top layer (so .main can't clip it) without the
+  // automatic light dismiss, so closing works the same with or without the popover API.
+
+  let pk = null; // the open picker: { trigger, cfg, options, shown, active, at }
+
+  function picker(cfg) {
+    const btn = h('button', {
+      type: 'button', class: `pick${cfg.numeric ? ' num-pick' : ''}${cfg.value ? '' : ' unset'}`,
+      'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-controls': 'picker',
+      'data-key': cfg.key, 'aria-label': cfg.ariaLabel, title: cfg.numeric ? null : cfg.label,
+      onclick() { pk && pk.trigger === btn ? closePicker(true) : openPicker(btn, cfg); },
+      onkeydown(e) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          openPicker(btn, cfg);
+        } else if (e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          // Typing on the closed picker starts filtering with that character.
+          e.preventDefault();
+          openPicker(btn, cfg, e.key);
+        }
+      },
+    }, h('span', { class: 'pick-label' }, cfg.label), icon('chevdown'));
+    return btn;
+  }
+
+  function openPicker(trigger, cfg, query = '') {
+    if (pk) closePicker(false);
+    const menu = $('#picker');
+    const input = h('input', {
+      class: 'picker-q', type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'picker-list',
+      'aria-autocomplete': 'list', 'aria-label': cfg.what === 'block' ? 'Find a block' : 'Find a step',
+      placeholder: cfg.placeholder, autocomplete: 'off', spellcheck: 'false', value: query,
+    });
+    const list = h('div', { class: 'picker-list', id: 'picker-list', role: 'listbox', 'aria-label': cfg.listLabel });
+    const footer = cfg.footer ? h('button', {
+      class: 'menu-item', type: 'button',
+      onclick() { closePicker(true); cfg.footer.run(); },
+      onkeydown(e) {
+        if (e.key === 'Escape' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); closePicker(true); }
+      },
+    }, h('span', { class: 'mi-check' }, icon('plus')), h('span', { class: 'mi-name' }, cfg.footer.label)) : null;
+    menu.replaceChildren(...[input, list, footer && h('div', { class: 'menu-sep' }), footer].filter(Boolean));
+    menu.setAttribute('aria-label', cfg.listLabel);
+    const options = cfg.options();
+    pk = { trigger, cfg, input, list, options, shown: [], active: -1, at: performance.now() };
+    trigger.setAttribute('aria-expanded', 'true');
+
+    input.addEventListener('input', () => filterPicker(true));
+    input.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive(pk.active + (e.key === 'ArrowDown' ? 1 : -1));
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (pk.active >= 0) choose(pk.shown[pk.active].value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closePicker(true);
+      } else if (e.key === 'Tab' && (e.shiftKey || !footer)) {
+        e.preventDefault();
+        closePicker(true);
+      }
+    });
+
+    if (hasPopover) menu.showPopover(); else menu.classList.add('open');
+    filterPicker(false);
+    placePicker();
+    input.focus();
+    input.setSelectionRange(query.length, query.length);
+  }
+
+  // Every word typed must appear in the option (the sidebar search's rule). A step number typed on
+  // its own goes straight to that step.
+  function filterPicker(typed) {
+    const { cfg, input, list, options } = pk;
+    const q = input.value.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    pk.shown = options.filter(o => {
+      const hay = `${o.n || ''} ${o.title}`.toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
+    const check = on => h('span', { class: 'mi-check', 'aria-hidden': 'true' }, on ? icon('check') : null);
+    list.replaceChildren(...(pk.shown.length ? pk.shown.map((o, k) => {
+      const selected = o.value === cfg.value;
+      const el = h('div', {
+        class: 'picker-opt', role: 'option', id: `picker-opt-${k}`, 'aria-selected': selected ? 'true' : 'false', title: o.title,
+        onmousedown(e) { e.preventDefault(); }, // keep focus in the filter box
+        onmousemove() { if (pk && pk.active !== k) setActive(k, false); },
+        onclick() { choose(o.value); },
+      }, check(selected), o.n ? h('span', { class: 'picker-n' }, o.n) : null, h('span', { class: 'picker-t' }, o.title),
+        o.meta ? h('span', { class: `picker-m${o.error ? ' error' : ''}` }, o.meta) : null);
+      return el;
+    }) : [h('p', { class: 'menu-note' }, options.length ? `No ${cfg.what} matches “${input.value.trim()}”.` : cfg.empty)]));
+    let start = typed ? 0 : pk.shown.findIndex(o => o.value === cfg.value);
+    if (typed && /^\d+$/.test(q)) start = Math.max(0, pk.shown.findIndex(o => o.n === q));
+    pk.active = -1;
+    setActive(pk.shown.length ? Math.max(0, start) : -1);
+  }
+
+  function setActive(k, scroll = true) {
+    if (!pk) return;
+    if (pk.shown.length) k = Math.max(0, Math.min(k, pk.shown.length - 1));
+    const opts = pk.list.querySelectorAll('.picker-opt');
+    opts.forEach((el, j) => el.classList.toggle('active', j === k));
+    pk.active = pk.shown.length ? k : -1;
+    if (pk.active >= 0) {
+      pk.input.setAttribute('aria-activedescendant', `picker-opt-${k}`);
+      if (scroll) opts[k].scrollIntoView({ block: 'nearest' });
+    } else pk.input.removeAttribute('aria-activedescendant');
+  }
+
+  // Under the block row's bar (wide enough for it), or under a step number's own button.
+  function placePicker() {
+    if (!pk) return;
+    const menu = $('#picker');
+    const anchor = (pk.cfg.what === 'block' && pk.trigger.closest('.ref')) || pk.trigger;
+    if (!anchor.isConnected) return closePicker(false);
+    // As wide as its longest option needs, at least as wide as the bar (or 280 px), at most 380 px.
+    const most = Math.min(380, innerWidth - 16);
+    menu.style.width = 'max-content';
+    menu.style.minWidth = `${Math.min(Math.max(anchor.getBoundingClientRect().width, 280), most)}px`;
+    menu.style.maxWidth = `${most}px`;
+    pk.list.style.maxHeight = '';
+    placeMenu(menu, anchor, {
+      fit(space) {
+        const chrome = menu.offsetHeight - pk.list.offsetHeight;
+        pk.list.style.maxHeight = `${Math.max(96, Math.min(320, space - chrome))}px`;
+      },
+    });
+  }
+
+  function choose(value) {
+    const { cfg } = pk;
+    closePicker(true);
+    cfg.onPick(value);
+  }
+
+  // Closes the picker; refocus puts focus back on its trigger.
+  function closePicker(refocus) {
+    if (!pk) return;
+    const { trigger } = pk;
+    pk = null;
+    const menu = $('#picker');
+    if (hasPopover) { if (menu.matches(':popover-open')) menu.hidePopover(); } else menu.classList.remove('open');
+    menu.replaceChildren();
+    trigger.setAttribute('aria-expanded', 'false');
+    if (refocus && trigger.isConnected) trigger.focus();
+  }
+
   // ---------- step operations ----------
 
   const takenIds = item => new Set(item.steps.map(s => s.id));
@@ -1637,7 +1841,7 @@
 
   function focusStep(id) {
     requestAnimationFrame(() => {
-      const el = document.querySelector(`#main [data-key="${id}:action"], #main .step[data-id="${id}"] select`);
+      const el = document.querySelector(`#main [data-key="${id}:action"], #main .step[data-id="${id}"] .pick`);
       if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
     });
   }
@@ -1648,6 +1852,11 @@
     touch(item);
     rerenderMain();
     focusStep(s.id);
+    // A new block row opens its picker straight away (after focusStep has scrolled it into view).
+    if (type === 'use') requestAnimationFrame(() => {
+      const btn = document.querySelector(`#main .step[data-id="${CSS.escape(s.id)}"] .pick`);
+      if (btn) btn.click();
+    });
     return s;
   }
 
@@ -1935,8 +2144,8 @@
     const caseChip = c => h('button', { class: 'chip plain', type: 'button', style: 'cursor:pointer', onclick: () => select({ kind: 'case', id: c.id }) },
       h('span', { class: `dot ${S.worstLevel(lintOf(c))}`, style: 'margin-right:6px' }), clip(c.title || 'Untitled', 46));
     return h('div', { class: 'doc' },
-      h('h1', { style: 'font-size:22px;margin:4px 0 4px' }, 'Requirements coverage'),
-      h('p', { class: 'help', style: 'font-size:13.5px' }, 'Which ADO requirements your test cases cover, from each case’s “Covers requirements” links. Add those on the Links tab of a test case.'),
+      h('h1', { class: 'page-title' }, 'Requirements coverage'),
+      h('p', { class: 'help' }, 'Which ADO requirements your test cases cover, from each case’s “Covers requirements” links. Add those on the Links tab of a test case.'),
       reqs.length
         ? h('table', { class: 'cov' },
             h('thead', {}, h('tr', {}, h('th', {}, 'Requirement'), h('th', {}, 'Test cases'), h('th', {}, 'Ready'))),
@@ -1950,7 +2159,7 @@
             })))
         : h('p', {}, 'No test cases are linked to requirements yet.'),
       unlinked.length ? [
-        h('h2', { style: 'font-size:15px;margin:28px 0 8px' }, `Not linked to a requirement · ${unlinked.length}`),
+        h('h2', { class: 'page-sub' }, `Not linked to a requirement · ${unlinked.length}`),
         h('div', { class: 'chips' }, unlinked.map(caseChip)),
       ] : null);
   }
@@ -2131,7 +2340,7 @@
     row.classList.remove('flash');
     void row.offsetWidth;
     row.classList.add('flash');
-    row.querySelector('.rich, select')?.focus({ preventScroll: true });
+    row.querySelector('.rich, .pick')?.focus({ preventScroll: true });
   }
 
   function seg(key, options, onchange, vertical) {
@@ -2776,13 +2985,39 @@
     placeSwitcher();
     $('#switcher .menu-item[aria-current="true"], #switcher .menu-item')?.focus();
   });
-  window.addEventListener('resize', () => { if (menuOpen()) placeSwitcher(); });
+  window.addEventListener('resize', () => {
+    if (menuOpen()) placeSwitcher();
+    if (keysOpen()) placeKeys();
+    closePicker(false);
+  });
+  renderKeys();
+  // Hidden until it's placed, so it never shows for a frame in the corner.
+  $('#keys').addEventListener('beforetoggle', e => { if (e.newState === 'open') $('#keys').style.visibility = 'hidden'; });
+  $('#keys').addEventListener('toggle', e => {
+    if (e.newState !== 'open') return;
+    placeKeys();
+    $('#keys').style.visibility = '';
+  });
+  // The picker closes when you click elsewhere or scroll the editor. Just after it opens, the
+  // editor may still be scrolling the new row into view: then it follows the row instead.
+  document.addEventListener('pointerdown', e => {
+    if (pk && !e.target.closest('#picker') && !pk.trigger.contains(e.target)) closePicker(false);
+  }, true);
+  $('#main').addEventListener('scroll', () => {
+    if (!pk) return;
+    if (performance.now() - pk.at < 300) placePicker(); else closePicker(false);
+  });
+  // Escape closes the shortcuts first, without also clearing the step selection.
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && keysOpen()) { e.preventDefault(); e.stopPropagation(); setKeys(false); }
+  }, true);
   for (const mq of [WIDE_SIDE, WIDE_PANEL, ROOM_FOR_RAIL]) mq.addEventListener('change', () => { applyLayout(); renderTop(); renderPanel(); });
   applyLayout();
-  // Without the popover API, close the folder menu on a click elsewhere or Escape.
+  // Without the popover API, close the folder menu and the shortcuts on a click elsewhere or Escape.
   if (!hasPopover) {
     document.addEventListener('pointerdown', e => {
       if (menuOpen() && !e.target.closest('#switcher, #top .proj')) setMenu(false);
+      if (keysOpen() && !e.target.closest('#keys, #main .keys-btn')) setKeys(false);
     });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen()) setMenu(false); });
   }
