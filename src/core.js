@@ -458,7 +458,38 @@
     return lines.map(l => l.map(v => cell(v, '\t')).join('\t')).join('\n');
   }
 
-  const CSV_HEADER = ['ID', 'Work Item Type', 'Title', 'Test Step', 'Step Action', 'Step Expected', 'Area Path', 'Assigned To', 'State', 'Priority', 'Tags'];
+  function base64Utf8(s) {
+    const bytes = new TextEncoder().encode(s);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin);
+  }
+
+  /**
+   * The whole case for the Stepwise browser extension, which fills in a new ADO Test Case from one
+   * paste. The HTML carries the case as JSON in a data attribute (that's what the extension reads),
+   * next to a readable copy; the plain text is readable too, so a paste anywhere else is harmless.
+   */
+  function toExtensionClip(title, rows, description) {
+    const cells = [title, ...rows.flatMap(r => [r.action, r.expected]), description];
+    const data = {
+      v: 1,
+      title: inlineToPlain(title),
+      steps: rows.map(r => ({ action: inlineToHtml(r.action), expected: inlineToHtml(r.expected) })),
+      description: description ? inlineToHtml(description) : '',
+      todos: cells.filter(hasTodo).length,
+    };
+    const html = `<div data-stepwise-case="${base64Utf8(JSON.stringify(data))}">` +
+      `<p><strong>${escapeHtml(title)}</strong></p>` +
+      `<ol>${rows.map(r => `<li>${inlineToHtml(r.action)}${r.expected ? `<br>Expected: ${inlineToHtml(r.expected)}` : ''}</li>`).join('')}</ol>` +
+      (description ? `<p>${inlineToHtml(description)}</p>` : '') + '</div>';
+    const text = [inlineToPlain(title), '',
+      ...rows.map((r, i) => `${i + 1}. ${inlineToPlain(r.action)}${r.expected ? `\n   Expected: ${inlineToPlain(r.expected)}` : ''}`),
+      ...(description ? ['', inlineToPlain(description)] : [])].join('\n');
+    return { html, text };
+  }
+
+  const CSV_HEADER =['ID', 'Work Item Type', 'Title', 'Test Step', 'Step Action', 'Step Expected', 'Area Path', 'Assigned To', 'State', 'Priority', 'Tags'];
 
   /** CSV in the shape Azure Test Plans' "Import test cases" expects (one row per step). */
   function toCSV(project, cases, opts = {}) {
@@ -590,7 +621,7 @@
     CASE_FIELDS, STATES, stepId, slugify, uniqueSlug,
     inlineToHtml, inlineToPlain, parseCase, writeCase, parseBlock, writeBlock, parseSteps, writeSteps, rangeLabel,
     createProject, blockTitleFn, resolveReferences, newStep, relatedOf, blockUsage, coverage,
-    flatten, toGridTSV, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
+    flatten, toGridTSV, toExtensionClip, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Stepwise = api;

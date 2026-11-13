@@ -2321,6 +2321,15 @@
         hasBlocks ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Blocks'), seg('blocks', [['inline', 'Write the steps out every time'], ['once', 'Write them out once, then “Repeat steps”'], ['name', 'One step naming the block']], refresh, true)) : null,
         hasRepeats ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Repeats'), seg('repeats', [['text', 'Say “Repeat steps 3–6”'], ['inline', 'Write the steps out again']], refresh)) : null,
         copyBox,
+        // Spike: the browser extension in extension/ fills a new Test Case from this one paste.
+        h('div', { class: 'export-actions' },
+          h('button', {
+            class: 'btn', type: 'button',
+            async onclick() {
+              const { html, text } = S.toExtensionClip(c.title, rows, seq.find(s => s.key === 'desc')?.text || '');
+              if (await copyText(text, html)) toast('Copied. Paste anywhere on a new ADO Test Case with the Stepwise extension installed.');
+            },
+          }, icon('copy'), 'Copy for the browser extension')),
         h('details', { class: 'bulk' },
         h('summary', {}, 'Send it all at once (needs Test Plans access)'),
         h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Title when pasting'), seg('titleRow', [['own', 'On its own row'], ['first', 'On the step 1 row']], refresh)),

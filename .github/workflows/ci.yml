@@ -21,6 +21,8 @@ jobs:
         with:
           node-version: 22
       - run: node test.js
+      # test.js covers the extension's payload.js; content.js needs a browser, so just parse it.
+      - run: node --check extension/content.js
 
   check:
     name: Rust (${{ matrix.os }})

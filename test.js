@@ -167,3 +167,31 @@ assert.deepStrictEqual(S.stepTodos({ action: 'Repeat', expected: '', note: 'as T
 const todoBlock = S.parseBlock('tb', `---\ntitle: Block\n---\n\n## Steps\n\n1. Sign in \`#tb01\`\n   Expected: TODO\n`);
 assert.ok(S.lintBlock(p, todoBlock).some(i => i.msg === "Step 1's expected result has a TODO." && i.step === 'tb01'));
 console.log('todos ok');
+
+// the browser extension's clipboard payload: what Stepwise writes is what the extension reads
+{
+  const { decodePayload } = require('./extension/payload.js');
+  const same = html => html;
+  const ext = S.parseCase('x', `---\ntitle: Café check\n---\n\n## Description\n\nTODO: why\n\n## Steps\n\n1. Click **Save** \`#xx01\`\n   Expected: A *toast* <appears>\n2. Wait \`#xx02\`\n`);
+  const clip = S.toExtensionClip(ext.title, S.flatten(p, ext), ext.description);
+  assert.deepStrictEqual(decodePayload(clip.html, same), {
+    title: 'Café check',
+    steps: [{ action: 'Click <strong>Save</strong>', expected: 'A <em>toast</em> &lt;appears&gt;' }, { action: 'Wait', expected: '' }],
+    description: 'TODO: why', todos: 1,
+  });
+  assert.strictEqual(clip.text, 'Café check\n\n1. Click Save\n   Expected: A toast <appears>\n2. Wait\n\nTODO: why');
+  // every HTML field goes through the sanitizer, and the title never does (it's typed as text)
+  const seen = [];
+  decodePayload(clip.html, h => (seen.push(h), h));
+  assert.deepStrictEqual(seen, ['Click <strong>Save</strong>', 'A <em>toast</em> &lt;appears&gt;', 'Wait', '', 'TODO: why']);
+  // anything that isn't a well-formed v1 payload is ignored, so the paste goes through as normal
+  const wrap = obj => `<div data-stepwise-case="${Buffer.from(JSON.stringify(obj)).toString('base64')}"></div>`;
+  const good = { v: 1, title: 'T', steps: [{ action: 'a', expected: '' }] };
+  assert.ok(decodePayload(wrap(good), same));
+  for (const bad of [{ ...good, v: 2 }, { ...good, title: 1 }, { ...good, steps: 'x' }, { ...good, steps: [{ action: 'a' }] },
+    { ...good, steps: [null] }, { ...good, description: {} }, null, 'text']) assert.strictEqual(decodePayload(wrap(bad), same), null);
+  for (const junk of ['<p>no payload</p>', '<div data-stepwise-case="!!!"></div>', '<div data-stepwise-case="bm90IGpzb24="></div>', null, undefined])
+    assert.strictEqual(decodePayload(junk, same), null);
+  assert.strictEqual(decodePayload(wrap({ ...good, todos: -3 }), same).todos, 0);
+  console.log('extension clip ok');
+}

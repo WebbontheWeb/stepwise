@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Stepwise for Azure DevOps (spike)",
+  "version": "0.0.1",
+  "description": "Paste a case copied from Stepwise into a new ADO Test Case to fill in its title, steps and description.",
+  "content_scripts": [
+    {
+      "matches": ["https://dev.azure.com/*", "https://*.visualstudio.com/*"],
+      "js": ["payload.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
