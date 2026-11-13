@@ -928,9 +928,21 @@
     applyLayout();
     renderTop();
     renderPanel();
+    for (const b of document.querySelectorAll('.focus-btn')) syncFocusBtn(b);
   }
 
   const writing = () => state.layout.sideHidden && state.layout.panelHidden;
+  // Focus belongs to the case (or block) you're writing, so it sits in that page's own toolbar.
+  function syncFocusBtn(b) {
+    const on = writing();
+    b.setAttribute('aria-pressed', String(on));
+    b.title = on ? `Show the sidebar and details panel again (${MOD}\\)` : `Focus on this ${b.dataset.what}: hide the sidebar and details panel (${MOD}\\)`;
+  }
+  function focusBtn(what) {
+    const b = h('button', { class: 'btn ghost small focus-btn not-tiny', type: 'button', 'data-what': what, onclick: toggleWriting }, icon('focus'), h('span', {}, 'Focus'));
+    syncFocusBtn(b);
+    return b;
+  }
   function toggleWriting() {
     const on = !writing();
     setDrawer('side', false);
@@ -1017,10 +1029,6 @@
       h('button', { class: 'btn ghost', type: 'button', title: 'Open this folder in your AI assistant', onclick: aiDialog }, icon('sparkle'), h('span', { class: 't-label' }, 'Work with AI')),
       h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and export', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
       h('span', { class: 'top-sep', 'aria-hidden': 'true' }),
-      h('button', {
-        class: 'icon-btn not-tiny', type: 'button', title: `Focus: hide both side panels while you write (${MOD}\\)`, 'aria-label': 'Focus',
-        'aria-pressed': String(writing()), onclick: toggleWriting,
-      }, icon('focus')),
       iconBtn('gear', 'Settings', settingsDialog),
       state.mode === 'demo' ? h('button', { class: 'btn', type: 'button', title: 'Choose a folder to keep test cases in', onclick: () => openFolder() },
         icon('folder'), h('span', { class: 't-label' }, 'Open folder')) : null,
@@ -1402,6 +1410,8 @@
           ? (url ? h('a', { class: 'tag ado', href: url, target: '_blank', rel: 'noopener' }, `ADO #${c.ado_id}`) : h('span', { class: 'tag ado' }, `ADO #${c.ado_id}`))
           : h('span', { class: 'tag' }, 'Not in ADO yet'),
         h('div', { class: 'acts' },
+          focusBtn('test case'),
+          h('span', { class: 'acts-sep', 'aria-hidden': 'true' }),
           iconBtn('copy', 'Duplicate this test case', () => duplicateCase(c)),
           iconBtn('trash', 'Delete this test case', () => deleteCase(c), 'danger'))),
       h('input', {
@@ -1420,6 +1430,8 @@
         h('span', { class: 'path' }, `blocks/${b.id}.md`),
         h('span', { class: 'tag' }, `Used by ${plural(users.length, 'test case')}`),
         h('div', { class: 'acts' },
+          focusBtn('block'),
+          h('span', { class: 'acts-sep', 'aria-hidden': 'true' }),
           h('button', {
             class: 'icon-btn danger', type: 'button', disabled: users.length > 0, 'aria-label': 'Delete this block',
             title: users.length ? 'Remove this block from every test case before deleting it' : 'Delete this block',

@@ -332,6 +332,10 @@ select.field {
 .doc-head { display: flex; align-items: center; gap: 10px; min-height: 28px; color: var(--muted); font-size: var(--fs-xs); font-weight: var(--w-medium); margin-bottom: 2px; flex-wrap: wrap; }
 .doc-head .path { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-xs); font-weight: var(--w-regular); }
 .doc-head .acts { margin-left: auto; display: flex; gap: 2px; }
+.doc-head .acts { align-items: center; }
+.acts-sep { width: 1px; height: 16px; margin: 0 4px; background: var(--line-2); }
+.focus-btn { color: var(--ink-2); }
+.focus-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .tag { font-size: var(--fs-xs); color: var(--muted); }
 .doc-head .tag::before { content: "·"; margin-right: 10px; color: var(--muted); }
 .tag.ado { color: var(--accent); font-weight: var(--w-medium); text-decoration: none; }
