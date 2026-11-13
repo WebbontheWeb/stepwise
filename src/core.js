@@ -48,9 +48,11 @@
   function quoteIfNeeded(v) {
     v = String(v ?? '');
     if (v === '') return '';
-    if (/^[\[\]{}"'`>|*&!%@#,?-]|:\s|\s#|^\s|\s$/.test(v)) return JSON.stringify(v);
+    // A line break or other control character unquoted would end the line and start another key.
+    if (/^[\[\]{}"'`>|*&!%@#,?-]|:\s|\s#|^\s|\s$|[\u0000-\u001f\u007f]/.test(v)) return JSON.stringify(v);
     return v;
   }
+  const quoteListItem = v => (/[,\]\[]|^["']|[\u0000-\u001f\u007f]/.test(v) ? JSON.stringify(v) : v);
 
   /**
    * Splits off the frontmatter. Keys not in `known` (added by a teammate, another tool or an AI assistant)
@@ -110,7 +112,7 @@
     const lines = ['---'];
     for (const [key, value] of pairs) {
       if (Array.isArray(value)) {
-        lines.push(`${key}: [${value.map(v => /[,\]\[]/.test(v) ? JSON.stringify(v) : v).join(', ')}]`);
+        lines.push(`${key}: [${value.map(quoteListItem).join(', ')}]`);
       } else {
         lines.push(`${key}: ${quoteIfNeeded(value)}`.trimEnd());
       }
@@ -138,6 +140,18 @@
     while (b > a && !lines[b - 1].trim()) b--;
     return lines.slice(a, b);
   }
+
+  // Text that would read back as structure is written with one more leading backslash, and read
+  // back with one less. `re` matches the structure with any backslashes already in front, so a line
+  // that starts with backslashes on its own round-trips too.
+  //  - SECTION_LINE: a "## " heading inside a description would start a new section.
+  //  - STEP_LINE: inside a step, "2. …" would start a new step and "Expected: …" the expected result.
+  const SECTION_LINE = /^\\*##\s/;
+  const STEP_LINE = /^\\*(?: ?\d+[.)]\s| ?(?:expected(?:\s+result)?\s*:|→))/i;
+  const escapeLine = (l, re) => (re.test(l) ? '\\' + l : l);
+  const unescapeLine = (l, re) => (l.startsWith('\\') && re.test(l) ? l.slice(1) : l);
+  const escapeText = (text, re) => String(text).split('\n').map(l => escapeLine(l, re)).join('\n');
+  const unescapeText = (text, re) => String(text).split('\n').map(l => unescapeLine(l, re)).join('\n');
 
   // ---------- steps ----------
 
@@ -192,9 +206,9 @@
         continue;
       }
       if (field === 'expected') {
-        cur.expected += '\n' + line;
+        cur.expected += '\n' + unescapeLine(line, STEP_LINE);
       } else if (cur.type === 'action') {
-        cur.action += '\n' + line;
+        cur.action += '\n' + unescapeLine(line, STEP_LINE);
       } else if (cur.type === 'repeat') {
         cur.note = (cur.note + ' ' + line.trim()).trim();
       }
@@ -232,6 +246,12 @@
     return a === b ? `Repeat step ${a}` : `Repeat steps ${a}–${b}`;
   }
 
+  // A step's text after its first line, escaped so it can't read back as another step or field.
+  const expectedText = text => {
+    const [first, ...rest] = String(text).split('\n');
+    return ['Expected: ' + first, ...rest.map(l => escapeLine(l, STEP_LINE))].join('\n');
+  };
+
   function writeSteps(steps, blockTitle) {
     return steps.map((s, i) => {
       const n = `${i + 1}.`;
@@ -240,13 +260,13 @@
       }
       if (s.type === 'repeat') {
         let out = `${n} [${rangeLabel(steps, s.from, s.to)}]${s.note ? ' ' + s.note.replace(/\s+/g, ' ') : ''} \`#${s.id} repeat:${s.from}..${s.to}\``;
-        if (s.expected) out += '\n' + indent('Expected: ' + s.expected);
+        if (s.expected) out += '\n' + indent(expectedText(s.expected));
         return out;
       }
       const [first, ...rest] = String(s.action || '').split('\n');
       let out = `${n} ${first ? first + ' ' : ''}\`#${s.id}\``;
-      if (rest.length) out += '\n' + indent(rest.join('\n'));
-      if (s.expected) out += '\n' + indent('Expected: ' + s.expected);
+      if (rest.length) out += '\n' + indent(rest.map(l => escapeLine(l, STEP_LINE)).join('\n'));
+      if (s.expected) out += '\n' + indent(expectedText(s.expected));
       return out;
     }).join('\n');
   }
@@ -286,8 +306,8 @@
       const i = sections.findIndex(s => s.heading.toLowerCase() === name);
       return i < 0 ? null : sections.splice(i, 1)[0].content;
     };
-    const description = take('description') || '';
-    const preconditions = take('preconditions') || '';
+    const description = unescapeText(take('description') || '', SECTION_LINE);
+    const preconditions = unescapeText(take('preconditions') || '', SECTION_LINE);
     const stepsText = take('steps') || '';
     return {
       kind: 'case',
@@ -312,7 +332,7 @@
 
   function writeCase(c, blockTitle) {
     const fm = writeFrontmatter(CASE_FIELDS.map(k => [k, c[k] ?? (LIST_FIELDS.has(k) ? [] : '')]), c.extraMeta);
-    const parts = [fm, '', '## Description', '', c.description || '', '', '## Preconditions', '', c.preconditions || '', '', '## Steps', '', writeSteps(c.steps, blockTitle)];
+    const parts = [fm, '', '## Description', '', escapeText(c.description || '', SECTION_LINE), '', '## Preconditions', '', escapeText(c.preconditions || '', SECTION_LINE), '', '## Steps', '', writeSteps(c.steps, blockTitle)];
     for (const s of c.extra || []) parts.push('', `## ${s.heading}`, '', s.content);
     return parts.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
   }
@@ -324,11 +344,11 @@
     // Blocks hold plain steps only; nested references are flattened to text.
     const steps = parseSteps(get('steps')).map(s => s.type === 'action' ? s
       : { id: s.id, type: 'action', action: s.type === 'use' ? `Use block: ${s.block}` : (s.note || 'Repeat'), expected: s.expected || '' });
-    return { kind: 'block', id, title: meta.title || id, description: get('description'), steps, extraMeta: extra };
+    return { kind: 'block', id, title: meta.title || id, description: unescapeText(get('description'), SECTION_LINE), steps, extraMeta: extra };
   }
 
   function writeBlock(b) {
-    return [writeFrontmatter([['title', b.title]], b.extraMeta), '', '## Description', '', b.description || '', '', '## Steps', '', writeSteps(b.steps, () => '')]
+    return [writeFrontmatter([['title', b.title]], b.extraMeta), '', '## Description', '', escapeText(b.description || '', SECTION_LINE), '', '## Steps', '', writeSteps(b.steps, () => '')]
       .join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
   }
 
@@ -505,19 +525,20 @@
       return null;
     }
     const str = v => typeof v === 'string';
-    const opt = v => (str(v) ? v.trim() : '');
+    // Single-line fields: no line breaks or other control characters, and no longer than ADO allows.
+    const line = (v, max) => (str(v) ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max).trim() : '');
     if (!d || d.v !== 1 || !str(d.id) || !/^\d{1,10}$/.test(d.id) || !str(d.title) || !Array.isArray(d.steps) ||
         !d.steps.every(s => s && str(s.action) && str(s.expected))) return null;
     return {
       ado_id: d.id,
-      title: d.title.trim(),
-      area: opt(d.area),
-      priority: /^[1-4]$/.test(opt(d.priority)) ? opt(d.priority) : '2',
-      state: STATES.includes(opt(d.state)) ? opt(d.state) : 'Design',
-      assigned: opt(d.assigned),
-      tags: Array.isArray(d.tags) ? [...new Set(d.tags.filter(str).map(t => t.trim()).filter(Boolean))] : [],
+      title: line(d.title, 255),
+      area: line(d.area, 4000),
+      priority: /^[1-4]$/.test(line(d.priority, 1)) ? line(d.priority, 1) : '2',
+      state: STATES.includes(line(d.state, 50)) ? line(d.state, 50) : 'Design',
+      assigned: line(d.assigned, 256),
+      tags: Array.isArray(d.tags) ? [...new Set(d.tags.map(t => line(t, 400)).filter(Boolean))].slice(0, 100) : [],
       steps: d.steps.map(s => ({ action: s.action, expected: s.expected })),
-      description: opt(d.description),
+      description: str(d.description) ? d.description.trim() : '',
     };
   }
 

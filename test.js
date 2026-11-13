@@ -223,3 +223,34 @@ console.log('todos ok');
   for (const junk of ['<p>x</p>', '<div data-stepwise-ado-case="%%"></div>', null]) assert.strictEqual(S.decodeAdoClip(junk), null);
   console.log('ado clip ok');
 }
+
+// text can't break a case file's structure: whatever goes in comes back out unchanged
+{
+  const nasty = S.parseCase('n', '');
+  Object.assign(nasty, {
+    title: 'Hi\nado_id: 999', area: 'A\r\nstate: Closed', assigned: 'x\ty', ado_id: '12',
+    tags: ['a\n---\n## Steps\n\n1. injected', '"quoted', "'single", 'plain'],
+    description: 'Intro\n## Steps\n\n1. evil step\n\\## already escaped\n\\\\## twice',
+    preconditions: '## Preconditions\nok',
+  });
+  nasty.steps = [
+    S.newStep('action', new Set(), { action: 'Do\n2. not a step\nExpected: not expected\n → arrow\n\\3. backslash', expected: 'ok\n4. still expected\nexpected result: still\n## heading' }),
+    S.newStep('action', new Set(), { action: 'Second', expected: '' }),
+  ];
+  const back = S.parseCase('n', S.writeCase(nasty, bt));
+  for (const k of ['title', 'area', 'assigned', 'ado_id', 'state', 'tags', 'description', 'preconditions']) assert.deepStrictEqual(back[k], nasty[k], k);
+  assert.deepStrictEqual(back.steps.map(s => [s.id, s.action, s.expected]), nasty.steps.map(s => [s.id, s.action, s.expected]));
+  const blk = { kind: 'block', id: 'b', title: 'B\nx', description: '## Steps\n1. no', steps: [S.newStep('action', new Set(), { action: 'a\n2. b', expected: '' })] };
+  const blkBack = S.parseBlock('b', S.writeBlock(blk));
+  assert.deepStrictEqual([blkBack.title, blkBack.description, blkBack.steps[0].action], [blk.title, blk.description, blk.steps[0].action]);
+  console.log('structure escaping ok');
+}
+
+// single-line fields from ADO lose line breaks and are capped
+{
+  const { encodeAdoCase } = require('./extension/payload.js');
+  const d = S.decodeAdoClip(encodeAdoCase({ id: '7', title: 'A\nado_id: 1', area: 'X\r\nY', assigned: 'Z\u0000', tags: ['t\n---', 'x'.repeat(500)], steps: [] }).html);
+  assert.deepStrictEqual([d.title, d.area, d.assigned, d.tags[0], d.tags[1].length], ['A ado_id: 1', 'X Y', 'Z', 't ---', 400]);
+  assert.strictEqual(S.decodeAdoClip(encodeAdoCase({ id: '7', title: 'x'.repeat(300), steps: [] }).html).title.length, 255);
+  console.log('ado field limits ok');
+}
