@@ -158,6 +158,14 @@
   const META_RE = /\s*`#([a-z0-9]+)((?:\s+[a-z]+:[^`\s]*)*)`\s*$/i;
   const EXPECTED_RE = /^(?:expected(?:\s+result)?\s*:|→)\s?(.*)$/i;
 
+  // The forms a person or an AI assistant can write by hand instead of the `#id use:…` metadata.
+  const HEAD_USE = /^\[?\s*use (?:block|shared steps)\s*:\s*([^\]]+?)\s*\]?$/i;
+  const HEAD_REPEAT = /^\[?\s*repeat steps?\s+(\d+)(?:\s*(?:–|-|to|through)\s*(\d+))?\s*\]?\s*(.*)$/i;
+  const isHeadForm = t => HEAD_USE.test(t) || HEAD_REPEAT.test(t);
+  // An action whose first line looks like one of those is written with one more leading backslash
+  // (and read back with one less), so it stays an ordinary step.
+  const escapeHead = first => (isHeadForm(first.trim().replace(/^\\+/, '')) ? '\\' + first.trimStart() : first);
+
   function parseStepHead(text) {
     let id = null;
     const attrs = {};
@@ -177,10 +185,11 @@
       const [from, to] = attrs.repeat.split('..');
       return { id, type: 'repeat', from, to: to || from, note: text.replace(/^\[[^\]]*\]\s*/, ''), expected: '' };
     }
+    if (text.startsWith('\\') && isHeadForm(text.replace(/^\\+/, ''))) return { id, type: 'action', action: text.slice(1), expected: '' };
     // Hand-written forms without metadata (e.g. written by an AI assistant or a teammate).
-    const use = text.match(/^\[?\s*use (?:block|shared steps)\s*:\s*([^\]]+?)\s*\]?$/i);
+    const use = text.match(HEAD_USE);
     if (use) return { id, type: 'use', block: use[1] };
-    const rep = text.match(/^\[?\s*repeat steps?\s+(\d+)(?:\s*(?:–|-|to|through)\s*(\d+))?\s*\]?\s*(.*)$/i);
+    const rep = text.match(HEAD_REPEAT);
     if (rep) return { id, type: 'repeat', fromNum: +rep[1], toNum: +(rep[2] || rep[1]), note: rep[3], expected: '' };
 
     return { id, type: 'action', action: text, expected: '' };
@@ -264,7 +273,7 @@
         return out;
       }
       const [first, ...rest] = String(s.action || '').split('\n');
-      let out = `${n} ${first ? first + ' ' : ''}\`#${s.id}\``;
+      let out = `${n} ${first ? escapeHead(first) + ' ' : ''}\`#${s.id}\``;
       if (rest.length) out += '\n' + indent(rest.map(l => escapeLine(l, STEP_LINE)).join('\n'));
       if (s.expected) out += '\n' + indent(expectedText(s.expected));
       return out;

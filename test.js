@@ -254,3 +254,19 @@ console.log('todos ok');
   assert.strictEqual(S.decodeAdoClip(encodeAdoCase({ id: '7', title: 'x'.repeat(300), steps: [] }).html).title.length, 255);
   console.log('ado field limits ok');
 }
+
+// a step whose first line reads like a block or repeat (Stepwise's own exports write "Repeat steps
+// 3–6", which can come back from ADO) stays an ordinary step; hand-written forms still work
+{
+  const heads = ['[Use block: Login]', 'Use shared steps: X', '[Repeat steps 1–2] as manager', 'Repeat steps 1-1', 'repeat step 2 to 3',
+    '\\[Use block: x]', '\\\\Repeat steps 1', '  [Use block: spaced]', 'Click `#zzzz use:evil`', '\\plain backslash'];
+  const hc = S.parseCase('h', '');
+  hc.title = 'H';
+  const taken = new Set();
+  hc.steps = ['First', ...heads].map(a => { const s = S.newStep('action', taken, { action: a + '\nmore', expected: 'e' }); taken.add(s.id); return s; });
+  const hb = S.parseCase('h', S.writeCase(hc, bt));
+  assert.deepStrictEqual(hb.steps.map(s => [s.type, s.action, s.expected]), hc.steps.map(s => ['action', s.action.replace(/^\s+/, ''), 'e']));
+  const hand = S.parseCase('w', `---\ntitle: W\n---\n\n## Steps\n\n1. Sign in\n2. [Use block: Login]\n3. Repeat steps 1–1 as admin\n`);
+  assert.deepStrictEqual(hand.steps.map(s => s.type), ['action', 'use', 'repeat']);
+  console.log('step heads ok');
+}
