@@ -195,3 +195,31 @@ console.log('todos ok');
   assert.strictEqual(decodePayload(wrap({ ...good, todos: -3 }), same).todos, 0);
   console.log('extension clip ok');
 }
+
+// the other direction: a Test Case the extension read from ADO, pasted into Stepwise
+{
+  const { encodeAdoCase } = require('./extension/payload.js');
+  const ado = {
+    id: '1001', title: ' Example Test Case ', area: 'Example Area', priority: '1', state: 'Ready', assigned: 'Chris Webb',
+    tags: ['smoke', ' smoke', 'login', '', 3], description: '<div>Why</div>',
+    steps: [{ action: '<div><p>Open the <strong>login</strong> page</p></div>', expected: '<p>Form shown</p>' }, { action: 'Wait', expected: '' }],
+  };
+  const clip = encodeAdoCase(ado);
+  assert.deepStrictEqual(S.decodeAdoClip(clip.html), {
+    ado_id: '1001', title: 'Example Test Case', area: 'Example Area', priority: '1', state: 'Ready', assigned: 'Chris Webb',
+    tags: ['smoke', 'login'], description: '<div>Why</div>', steps: ado.steps,
+  });
+  assert.strictEqual(clip.text, ' Example Test Case  (ADO 1001)\n\n1. Open the login page\n   Expected: Form shown\n2. Wait');
+  // the two payloads can't be mistaken for each other
+  assert.strictEqual(S.decodeAdoClip(S.toExtensionClip('T', [], '').html), null);
+  assert.strictEqual(require('./extension/payload.js').decodePayload(clip.html, h => h), null);
+  // unknown states and priorities fall back to Stepwise's defaults; anything malformed is ignored
+  const wrap = o => `<div data-stepwise-ado-case="${Buffer.from(JSON.stringify(o)).toString('base64')}"></div>`;
+  const ok = { v: 1, id: '12', title: 'T', steps: [] };
+  assert.deepStrictEqual((({ priority, state, tags, area }) => ({ priority, state, tags, area }))(S.decodeAdoClip(wrap({ ...ok, priority: '9', state: 'Active', tags: 'x', area: 5 }))),
+    { priority: '2', state: 'Design', tags: [], area: '' });
+  for (const bad of [{ ...ok, v: 2 }, { ...ok, id: 12 }, { ...ok, id: '12; rm' }, { ...ok, title: null }, { ...ok, steps: [{ action: 1, expected: '' }] }, null])
+    assert.strictEqual(S.decodeAdoClip(wrap(bad)), null);
+  for (const junk of ['<p>x</p>', '<div data-stepwise-ado-case="%%"></div>', null]) assert.strictEqual(S.decodeAdoClip(junk), null);
+  console.log('ado clip ok');
+}

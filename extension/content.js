@@ -137,6 +137,107 @@
     return `Filled the title, ${n} step${n === 1 ? '' : 's'}${data.description ? ' and the description' : ''}. Check it over and Save.`;
   }
 
+  // ---------- ADO → Stepwise ----------
+
+  // The open work item's ID: from the URL (…/_workitems/edit/123, or ?workitem=123 on a board),
+  // else from the tab title ("Test Case 123 …").
+  function workItemId() {
+    const m = location.pathname.match(/\/_workitems\/edit\/(\d+)/) || location.search.match(/[?&]workitem=(\d+)/) ||
+      document.title.match(/^Test Case (\d+)\b/);
+    return m ? m[1] : null;
+  }
+
+  // A field's value by its label. Labels carry access-key markup ("Stat<u>e</u>"), so compare
+  // without whitespace.
+  function fieldValue(name) {
+    const label = [...document.querySelectorAll('label[for]')].find(l => l.innerText.replace(/\s/g, '') === name);
+    const input = label && document.getElementById(label.getAttribute('for'));
+    return input && 'value' in input ? input.value.trim() : '';
+  }
+
+  function readTags() {
+    const picker = document.querySelector('.work-item-tag-picker');
+    if (!picker) return [];
+    return [...picker.querySelectorAll('[role="listitem"], .bolt-pill')]
+      .map(t => t.innerText.trim()).filter(t => t && t !== 'Add Tag');
+  }
+
+  // Each real step row's action and expected result, as cleaned HTML. The last row ("Click or type
+  // here to add a step") is marked test-steps-lastrow and skipped; read-only forms don't have one.
+  function readSteps() {
+    return stepRows()
+      .filter(r => !r.querySelector('.test-steps-lastrow'))
+      .map(r => {
+        const [, a, e] = r.querySelectorAll('.grid-cell');
+        const html = c => (c ? clean((c.querySelector('[contenteditable]') || c).innerHTML) : '');
+        return { action: html(a), expected: html(e) };
+      });
+  }
+
+  async function readDescription() {
+    const summary = tab('Summary');
+    if (!summary) return '';
+    const back = tab('Steps');
+    summary.click();
+    const ed = await waitFor(() => document.querySelector('[aria-label="Description"]'), 2000);
+    const html = ed ? clean(ed.innerHTML) : '';
+    back?.click();
+    return html.replace(/^(<div><br><\/div>|<p><br><\/p>|<br>)$/, '');
+  }
+
+  async function readCase() {
+    const id = workItemId();
+    const title = document.querySelector('input[aria-label="Title field"]');
+    if (!id || !title || !stepsRoot()) throw new Error('open a saved Test Case first');
+    return {
+      id, title: title.value.trim(),
+      area: fieldValue('Area'), priority: fieldValue('Priority'), state: fieldValue('State'),
+      assigned: document.querySelector('input[aria-label="Assigned To"]')?.value.trim() || '',
+      tags: readTags(), steps: readSteps(), description: await readDescription(),
+    };
+  }
+
+  function copyToClipboard(html, text) {
+    const onCopy = e => {
+      e.clipboardData.setData('text/html', html);
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    document.addEventListener('copy', onCopy, true);
+    try {
+      return document.execCommand('copy');
+    } finally {
+      document.removeEventListener('copy', onCopy, true);
+    }
+  }
+
+  // A small button on saved Test Cases. ADO is a single-page app, so check now and then whether
+  // one is open rather than only at load.
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.textContent = 'Copy for Stepwise';
+  Object.assign(copyBtn.style, {
+    position: 'fixed', right: '20px', bottom: '20px', zIndex: 2147483646, display: 'none',
+    padding: '8px 14px', borderRadius: '6px', border: '1px solid rgba(0,0,0,.2)', cursor: 'pointer',
+    font: '600 13px/1.2 system-ui, sans-serif', color: '#fff', background: '#2f5d8a', boxShadow: '0 2px 8px rgba(0,0,0,.2)',
+  });
+  copyBtn.addEventListener('click', async () => {
+    try {
+      const c = await readCase();
+      const { html, text } = StepwisePayload.encodeAdoCase(c);
+      if (!copyToClipboard(html, text)) throw new Error("the browser didn't allow copying");
+      const n = c.steps.length;
+      toast(`Copied “${c.title}” (${n} step${n === 1 ? '' : 's'}). Paste it into Stepwise to add it as a case.`);
+    } catch (err) {
+      toast(`Stepwise couldn't copy this test case: ${err.message}`, true);
+    }
+  });
+  document.documentElement.append(copyBtn);
+  setInterval(() => {
+    copyBtn.style.display = workItemId() && stepsRoot() ? 'block' : 'none';
+  }, 1000);
+
   let toastEl;
   function toast(text, bad) {
     toastEl?.remove();

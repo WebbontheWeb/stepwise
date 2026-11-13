@@ -1803,6 +1803,37 @@
     focusStep(b.steps[0].id);
   }
 
+  // A Test Case the browser extension copied from ADO becomes a new case here, with its ADO ID so
+  // later exports update it. One already here (same ADO ID) is opened, never overwritten.
+  function importAdoCase(d) {
+    const existing = Object.values(P().cases).find(o => String(o.ado_id) === d.ado_id);
+    if (existing) {
+      select({ kind: 'case', id: existing.id });
+      return toast(`ADO ${d.ado_id} is already here as “${existing.title || existing.id}”. Nothing was changed.`);
+    }
+    // ADO's rich text, through an inert document, into the Markdown Stepwise keeps.
+    const md = html => (html ? domToInline(new DOMParser().parseFromString(html, 'text/html').body).trim() : '');
+    const id = S.uniqueSlug(d.title || `ado ${d.ado_id}`, usedIds(P().cases));
+    const c = S.parseCase(id, '');
+    const cur = currentItem();
+    Object.assign(c, {
+      title: d.title, ado_id: d.ado_id, area: d.area, priority: d.priority, state: d.state, assigned: d.assigned,
+      tags: d.tags, description: md(d.description), suite: cur && cur.kind === 'case' ? cur.suite : '',
+    });
+    const taken = new Set();
+    c.steps = d.steps.map(s => {
+      const step = S.newStep('action', taken, { action: md(s.action), expected: md(s.expected) });
+      taken.add(step.id);
+      return step;
+    });
+    if (!c.steps.length) c.steps = [S.newStep('action', taken)];
+    P().cases[id] = c;
+    touch(c);
+    select({ kind: 'case', id });
+    const n = d.steps.length;
+    toast(`Added ADO ${d.ado_id} with ${plural(n, 'step')}.`);
+  }
+
   function duplicateCase(c) {
     const id = S.uniqueSlug(c.title + ' copy', usedIds(P().cases));
     const copy = JSON.parse(JSON.stringify(c));
@@ -2707,6 +2738,16 @@
     e.preventDefault();
     invoke('open_url', { url: a.href }).catch(err => toast(`Couldn't open the link: ${err}`));
   });
+  // A paste anywhere of a Test Case the browser extension copied from ADO adds it as a case. Any
+  // other paste carries on as usual.
+  document.addEventListener('paste', e => {
+    const d = S.decodeAdoClip(e.clipboardData?.getData('text/html'));
+    if (!d) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if ($('#dialog').open) return toast('Close the dialog, then paste the ADO test case again.');
+    importAdoCase(d);
+  }, true);
   // Files dropped anywhere but a drop box would make the window navigate to them.
   for (const type of ['dragover', 'drop']) {
     document.addEventListener(type, e => { if (e.dataTransfer?.types?.includes('Files') && !e.defaultPrevented) e.preventDefault(); });

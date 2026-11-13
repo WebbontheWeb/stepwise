@@ -489,7 +489,39 @@
     return { html, text };
   }
 
-  const CSV_HEADER =['ID', 'Work Item Type', 'Title', 'Test Step', 'Step Action', 'Step Expected', 'Area Path', 'Assigned To', 'State', 'Priority', 'Tags'];
+  /**
+   * A Test Case the browser extension copied from ADO (encodeAdoCase in extension/payload.js), or
+   * null if the HTML doesn't carry one. Anything can be on the clipboard, so the shape is checked
+   * and only known fields come out. Step and description fields are still HTML: the caller turns
+   * them into Markdown with an inert DOM.
+   */
+  function decodeAdoClip(html) {
+    const m = typeof html === 'string' && html.match(/data-stepwise-ado-case="([A-Za-z0-9+/=]+)"/);
+    if (!m) return null;
+    let d;
+    try {
+      d = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]), ch => ch.charCodeAt(0))));
+    } catch {
+      return null;
+    }
+    const str = v => typeof v === 'string';
+    const opt = v => (str(v) ? v.trim() : '');
+    if (!d || d.v !== 1 || !str(d.id) || !/^\d{1,10}$/.test(d.id) || !str(d.title) || !Array.isArray(d.steps) ||
+        !d.steps.every(s => s && str(s.action) && str(s.expected))) return null;
+    return {
+      ado_id: d.id,
+      title: d.title.trim(),
+      area: opt(d.area),
+      priority: /^[1-4]$/.test(opt(d.priority)) ? opt(d.priority) : '2',
+      state: STATES.includes(opt(d.state)) ? opt(d.state) : 'Design',
+      assigned: opt(d.assigned),
+      tags: Array.isArray(d.tags) ? [...new Set(d.tags.filter(str).map(t => t.trim()).filter(Boolean))] : [],
+      steps: d.steps.map(s => ({ action: s.action, expected: s.expected })),
+      description: opt(d.description),
+    };
+  }
+
+  const CSV_HEADER = ['ID', 'Work Item Type', 'Title', 'Test Step', 'Step Action', 'Step Expected', 'Area Path', 'Assigned To', 'State', 'Priority', 'Tags'];
 
   /** CSV in the shape Azure Test Plans' "Import test cases" expects (one row per step). */
   function toCSV(project, cases, opts = {}) {
@@ -621,7 +653,7 @@
     CASE_FIELDS, STATES, stepId, slugify, uniqueSlug,
     inlineToHtml, inlineToPlain, parseCase, writeCase, parseBlock, writeBlock, parseSteps, writeSteps, rangeLabel,
     createProject, blockTitleFn, resolveReferences, newStep, relatedOf, blockUsage, coverage,
-    flatten, toGridTSV, toExtensionClip, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
+    flatten, toGridTSV, toExtensionClip, decodeAdoClip, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Stepwise = api;
