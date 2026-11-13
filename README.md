@@ -86,20 +86,25 @@ This repository contains only the app and fictional demo data. Your test cases n
 - Under the title, a case's suite, state, priority, tags and area fold into one line, so the steps
   start near the top. Click it (or **All details…**) to edit them and the description; Stepwise
   remembers whether you leave the details open. The preconditions stay in view as one line.
-- **Focus** in the top bar (**⌘\\**, **Ctrl+\\** on Windows and Linux) hides both side panels so the
-  steps get the whole window, and brings them back. You can also hide each one on its own: the
+- **Focus**, next to Duplicate and Delete above the title (**⌘\\**, **Ctrl+\\** on Windows and
+  Linux), hides both side panels so the case gets the whole window, and brings them back. It's
+  highlighted while it's on. You can also hide each one on its own: the
   sidebar button at the top left, and the button at the end of the details panel's tabs. A hidden
   details panel leaves a slim rail with its tabs (and the number of problems Checks found); click
   one to slide the panel out over the editor. Stepwise remembers what you hid.
 - **⌘↵** adds a step below, **⌥↑ / ⌥↓** moves a step, or drag the handle left of its number. On
   Windows and Linux use Ctrl and Alt. Hover a step (or Tab past its expected result) for insert,
-  duplicate and delete; they float over the row's corner and step aside while you type.
+  duplicate and delete; they float over the row's corner and step aside while you type. The
+  keyboard button at the end of the row of add buttons lists every shortcut.
 - **⌘B** and **⌘I** make text bold or italic in steps, expected results and descriptions. It's
   saved as Markdown (`**bold**`) and survives a paste into ADO.
-- **Use block** inserts a reusable set of steps (like ADO Shared Steps, but easier to edit). Click
-  the step count to expand it in place.
-- **Repeat steps** points at an earlier range ("repeat steps 3–4 as a manager"). It follows the steps
-  it points at, so the numbers stay right when you insert, delete or move steps.
+- **Use block** inserts a reusable set of steps (like ADO Shared Steps, but easier to edit). The step
+  shows as one bar with the block's name: click the name to pick another block (type to search,
+  arrow keys and Enter work too), the arrow at its start to expand its steps in place, and the pencil
+  to edit the block itself.
+- **Repeat steps** points at an earlier range ("repeat steps 3–4 as a manager"); pick the first and
+  last step the same way. It follows the steps it points at, so the numbers stay right when you
+  insert, delete or move steps.
 - Click step numbers (Shift-click for a range) to select steps, then **Make reusable block** or
   **Repeat at end**.
 
