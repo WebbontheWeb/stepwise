@@ -125,15 +125,21 @@
   async function fill(data) {
     const title = document.querySelector('input[aria-label="Title field"]');
     if (!title || !stepsRoot()) throw new Error('open a Test Case work item first');
-    if (stepCount() > 0) throw new Error('this test case already has steps; the spike only fills empty ones');
+    if (stepCount() > 0) throw new Error('this test case already has steps. Paste into a new Test Case');
 
-    typeInto(title, null, data.title);
-    leave(title);
-    for (const [i, step] of data.steps.entries()) await addStep(step, i);
     const n = data.steps.length;
-    const filled = stepCount();
-    if (filled !== n) throw new Error(`expected ${n} steps but the form has ${filled}`);
-    if (data.description) await fillDescription(data.description);
+    try {
+      typeInto(title, null, data.title);
+      leave(title);
+      for (const [i, step] of data.steps.entries()) await addStep(step, i);
+      const filled = stepCount();
+      if (filled !== n) throw new Error(`expected ${n} steps but the form has ${filled}`);
+      if (data.description) await fillDescription(data.description);
+    } catch (err) {
+      // Something is already in the form: say how far it got, and how to start clean.
+      const got = Math.min(stepCount(), n);
+      throw new Error(`${err.message}. ${got} of ${n} steps went in. Close this work item without saving, open a new Test Case and paste again`);
+    }
     return `Filled the title, ${n} step${n === 1 ? '' : 's'}${data.description ? ' and the description' : ''}. Check it over and Save.`;
   }
 

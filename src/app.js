@@ -1040,7 +1040,8 @@
     }, icon('target'), h('span', { class: 't' }, 'Requirements coverage')));
 
     const cases = sortedCases().filter(c => matches(c, q));
-    kids.push(h('div', { class: 'sec' }, `Test cases · ${Object.keys(P().cases).length}`, iconBtn('plus', 'New test case', newCaseDialog)));
+    kids.push(h('div', { class: 'sec' }, `Test cases · ${Object.keys(P().cases).length}`,
+      h('span', { class: 'sec-tools' }, iconBtn('download', 'Paste a test case from ADO', pasteFromAdoDialog), iconBtn('plus', 'New test case', newCaseDialog))));
     const groups = new Map();
     for (const c of cases) {
       const g = c.suite || 'No suite';
@@ -1803,22 +1804,48 @@
     focusStep(b.steps[0].id);
   }
 
-  // A Test Case the browser extension copied from ADO becomes a new case here, with its ADO ID so
-  // later exports update it. One already here (same ADO ID) is opened, never overwritten.
-  function importAdoCase(d) {
+  // A Test Case the browser extension copied from ADO becomes a case here, with its ADO ID so later
+  // exports update it. One already here (same ADO ID) is opened, never overwritten. A case with the
+  // same title and no ADO ID is probably where it came from (sent with the extension, then saved in
+  // ADO), so linking it is offered first.
+  async function importAdoCase(d) {
     const existing = Object.values(P().cases).find(o => String(o.ado_id) === d.ado_id);
     if (existing) {
       select({ kind: 'case', id: existing.id });
       return toast(`ADO ${d.ado_id} is already here as “${existing.title || existing.id}”. Nothing was changed.`);
     }
+    const norm = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const source = Object.values(P().cases).find(o => !String(o.ado_id || '').trim() && norm(o.title) === norm(d.title));
+    if (source) {
+      const r = await ask({
+        title: 'Link to the case it came from?',
+        body: `“${source.title}” is already here without an ADO ID. Linking gives it ID ${d.ado_id}, so later exports update that work item. Its steps here aren’t changed.`,
+        buttons: [{ label: 'Cancel' }, { label: 'Add as a new case', value: 'new' }, { label: `Link to ADO ${d.ado_id}`, value: 'link', primary: true }],
+      });
+      if (!r) return;
+      if (r === 'link') {
+        source.ado_id = d.ado_id;
+        touch(source);
+        select({ kind: 'case', id: source.id });
+        return toast(`Linked “${source.title}” to ADO ${d.ado_id}.`);
+      }
+    }
     // ADO's rich text, through an inert document, into the Markdown Stepwise keeps.
     const md = html => (html ? domToInline(new DOMParser().parseFromString(html, 'text/html').body).trim() : '');
+    // Stepwise sends preconditions at the end of the description under "**Preconditions:**"; split
+    // them back out.
+    let description = md(d.description), preconditions = '';
+    const pre = description.match(/(?:^|\n)[ \t]*\*\*Preconditions:\*\*[ \t]*(?:\n|$)/);
+    if (pre) {
+      preconditions = description.slice(pre.index + pre[0].length).trim();
+      description = description.slice(0, pre.index).trim();
+    }
     const id = S.uniqueSlug(d.title || `ado ${d.ado_id}`, usedIds(P().cases));
     const c = S.parseCase(id, '');
     const cur = currentItem();
     Object.assign(c, {
       title: d.title, ado_id: d.ado_id, area: d.area, priority: d.priority, state: d.state, assigned: d.assigned,
-      tags: d.tags, description: md(d.description), suite: cur && cur.kind === 'case' ? cur.suite : '',
+      tags: d.tags, description, preconditions, suite: cur && cur.kind === 'case' ? cur.suite : '',
     });
     const taken = new Set();
     c.steps = d.steps.map(s => {
@@ -1832,6 +1859,25 @@
     select({ kind: 'case', id });
     const n = d.steps.length;
     toast(`Added ADO ${d.ado_id} with ${plural(n, 'step')}.`);
+  }
+
+  // For when ⌘V with nothing focused doesn't reach the window: a box to paste into.
+  async function pasteFromAdoDialog() {
+    const box = h('textarea', { class: 'field', rows: 3, 'data-ado-paste': '', placeholder: `Press ${isMac ? '⌘V' : 'Ctrl+V'} here` });
+    const note = h('p', { class: 'help', role: 'status' });
+    box.addEventListener('paste', e => {
+      // An ADO test case is taken by the window's paste handler before this runs.
+      e.preventDefault();
+      note.textContent = 'That isn’t a test case copied with the Stepwise extension. In ADO, click Copy for Stepwise first.';
+    });
+    box.addEventListener('keydown', e => { if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) e.preventDefault(); });
+    setTimeout(() => box.focus(), 0);
+    await ask({
+      title: 'Paste a test case from ADO',
+      body: 'In ADO, open a saved Test Case and click Copy for Stepwise (needs the Stepwise browser extension). Then paste it here. You can also paste it anywhere in this window.',
+      extra: [box, note],
+      buttons: [{ label: 'Cancel' }],
+    });
   }
 
   function duplicateCase(c) {
@@ -2357,6 +2403,16 @@
           h('button', {
             class: 'btn', type: 'button',
             async onclick() {
+              // Like copy mode, a TODO never goes to ADO unnoticed: say so before copying.
+              const todos = seq.filter(s => S.hasTodo(s.text));
+              if (todos.length) {
+                const r = await ask({
+                  title: `${plural(todos.length, 'cell')} still ${todos.length === 1 ? 'says' : 'say'} TODO`,
+                  body: `${cap(todos.slice(0, 3).map(s => s.label).join(', '))}${todos.length > 3 ? ', …' : ''}. Copy the case anyway?`,
+                  buttons: [{ label: 'Cancel' }, { label: 'Copy anyway', value: 'ok', primary: true }],
+                });
+                if (!r) return;
+              }
               const { html, text } = S.toExtensionClip(c.title, rows, seq.find(s => s.key === 'desc')?.text || '');
               if (await copyText(text, html)) toast('Copied. Paste anywhere on a new ADO Test Case with the Stepwise extension installed.');
             },
@@ -2745,7 +2801,11 @@
     if (!d) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if ($('#dialog').open) return toast('Close the dialog, then paste the ADO test case again.');
+    const dlg = $('#dialog');
+    if (dlg.open) {
+      if (!dlg.querySelector('[data-ado-paste]')) return toast('Close the dialog, then paste the ADO test case again.');
+      dlg.close();
+    }
     importAdoCase(d);
   }, true);
   // Files dropped anywhere but a drop box would make the window navigate to them.
