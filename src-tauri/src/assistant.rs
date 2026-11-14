@@ -66,6 +66,15 @@ fn encode(s: &str) -> String {
 pub struct Settings {
     #[serde(default)]
     assistant: Option<Assistant>,
+    /// Which browser ADO opens in (an id from browsers.rs); none means the default browser.
+    #[serde(default)]
+    browser: Option<String>,
+    /// How Send to ADO sends a case: "extension" or "cells". None until you choose.
+    #[serde(default)]
+    send_with: Option<String>,
+    /// Set once Stepwise has received anything from the browser extension.
+    #[serde(default)]
+    extension_seen: bool,
 }
 
 fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {

@@ -1,4 +1,5 @@
 mod assistant;
+mod browsers;
 mod copymode;
 mod folders;
 mod workspace;
@@ -8,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_opener::OpenerExt;
 
 /// Set once the window has saved its last edits, so closing goes ahead.
 static CAN_CLOSE: AtomicBool = AtomicBool::new(false);
@@ -46,15 +46,6 @@ fn copy_text(app: AppHandle, text: String, html: Option<String>) -> Result<(), S
         None => app.clipboard().write_text(text),
     }
     .map_err(|e| e.to_string())
-}
-
-/// Opens a web link (an ADO work item, an assistant's download page) in the default browser.
-#[tauri::command]
-fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Only web links can be opened".into());
-    }
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Called by the window as soon as it gets "close-requested": it may need to ask you something
@@ -107,7 +98,10 @@ pub fn run() {
             pick_folder,
             export_file,
             copy_text,
-            open_url,
+            browsers::open_url,
+            browsers::list_browsers,
+            browsers::extension_folder,
+            browsers::reveal_extension_folder,
             hold_close,
             quit,
             folders::load_folders,
