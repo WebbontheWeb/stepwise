@@ -1,8 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "Stepwise for Azure DevOps (spike)",
-  "version": "0.0.1",
-  "description": "Paste a case copied from Stepwise into a new ADO Test Case to fill in its title, steps and description.",
+  "name": "Stepwise for Azure DevOps",
+  "version": "0.2.0",
+  "description": "Send test cases from Stepwise into Azure DevOps and back, by filling in ADO's own Test Case form.",
+  "permissions": ["scripting"],
+  "host_permissions": ["https://dev.azure.com/*", "https://*.visualstudio.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Stepwise", "default_popup": "popup.html" },
   "content_scripts": [
     {
       "matches": ["https://dev.azure.com/*", "https://*.visualstudio.com/*"],

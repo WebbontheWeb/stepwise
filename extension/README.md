@@ -1,74 +1,83 @@
-# Stepwise for Azure DevOps (spike)
+# Stepwise for Azure DevOps
 
-A throwaway browser extension to answer two questions: can a single paste fill in an ADO Test Case,
-and can a Test Case come back into Stepwise the same way, without using ADO's API? Both can.
+A browser extension that moves test cases between Stepwise and Azure DevOps (ADO) by filling in
+and reading ADO's own Test Case form. It never calls ADO's API, has no access token, makes no
+network calls of its own, and never presses Save: you check the form and save it yourself.
 
-## Try it
+Works in Chrome, Edge, Arc, Brave, Vivaldi and other Chromium browsers. Safari and Firefox can't
+run it; Stepwise's cell-by-cell copy mode is the route there.
 
-Load it: in Chrome or Edge, open `chrome://extensions` (or `edge://extensions`), turn on
-**Developer mode**, choose **Load unpacked** and pick this `extension/` folder.
+## Install (until it's in the browser stores)
 
-**Stepwise → ADO**
-
-1. In Stepwise (`npm run dev`), open a case, go to **Export** and click **Copy for the browser
-   extension**.
-2. In ADO, open a new Test Case (`…/_workitems/create/Test%20Case`), click in the Title and press
-   ⌘V (Ctrl+V). The title, steps and description fill in. Check it over and press **Save** yourself.
-
-**ADO → Stepwise**
-
-1. In ADO, open a saved Test Case and click **Copy for Stepwise** (bottom right).
-2. In Stepwise, press ⌘V (Ctrl+V). It adds the case with its ADO ID, area, priority, state, assigned
-   to and tags. If a case with that ADO ID is already there, Stepwise opens it and changes nothing.
+1. Open the browser's extensions page (`chrome://extensions`, `edge://extensions`, …), turn on
+   **Developer mode**, choose **Load unpacked** and pick this `extension/` folder.
+2. That's it: the extension adds itself to ADO tabs that are already open. If a tab says otherwise,
+   the Stepwise icon in the toolbar has a **Reload this tab** button.
+3. In Stepwise, **Send to ADO ▾ → Set up the browser extension…** walks through choosing your ADO
+   project address and browser, and checks it works.
 
 ## How it works
 
-- Each direction puts the case on the clipboard as HTML with the case as JSON in a hidden attribute
-  (`data-stepwise-case` towards ADO, `data-stepwise-ado-case` back), plus readable text. A paste
-  anywhere else just shows the case.
-- `payload.js` has the extension's side of both formats, with no DOM, so `test.js` checks it against
-  `toExtensionClip` and `decodeAdoClip` in `src/core.js`.
-- `content.js` runs on `dev.azure.com` / `*.visualstudio.com`. To fill a form it types into ADO's
-  own controls the way you would: the title input, each row of the steps grid, then the Description
-  on the Summary tab. To copy a case it reads the same controls (switching to Summary and back for the
-  Description). No API, no token, no network calls of its own, and it never saves.
-- Clipboard contents can come from any web page, so both ends treat payloads as untrusted: the shape is
-  checked, and HTML is rebuilt in an inert document. The extension keeps only text and
-  `strong`/`b`/`em`/`i`/`br`/`p`/`div` with no attributes; Stepwise turns it into its own Markdown
-  with the same converter its editor uses.
+One rule: **paste brings a case in, a click takes one out.**
 
-## What the spike showed (Nov 2026, dev.azure.com)
+- **Send to ADO** in Stepwise copies the case and opens a new Test Case (or the linked work item) in
+  the browser you chose, with tags, area, priority, assigned to and state already filled in from
+  the page address. Press ⌘V (Ctrl+V) anywhere on the page: the extension fills the title, steps and
+  description.
+- On a Test Case that already has steps, ⌘V shows a review first ("Update #1002 from Stepwise? Steps:
+  1 changed, 1 added") and then rewrites only what differs, adding or deleting steps at the end.
+- The **Stepwise button** in the work item's toolbar, left of Save, always says what's next:
+  "⌘V to fill from Stepwise", "Filling 3 of 12… Stop", "Filled from Stepwise — check and Save",
+  "✓ #1003 — Copy ID for Stepwise" after you save, and "Copy for Stepwise" on a saved Test Case.
+- After you save a case sent from Stepwise, **Copy ID for Stepwise** puts a small receipt on the
+  clipboard; ⌘V in Stepwise links the case to its new ID.
+- **Copy for Stepwise** copies a saved Test Case; ⌘V in Stepwise adds it, links it, or (if it's
+  already there) shows what changed in ADO and updates it.
 
-- Filling: title, steps (with bold, italics and line breaks) and description all land in the work
-  item's real fields (`System.Title`, `Microsoft.VSTS.TCM.Steps`, `System.Description`), not just on
-  screen. ADO marks steps with an expected result as validate steps on its own. 3 steps took 0.7 s;
-  30 steps took 4.3 s, all exact.
+Everything crosses on the clipboard as HTML with a hidden data attribute next to a readable copy,
+so a paste anywhere else just shows text:
+
+| Attribute | From → to | Written by | Read by |
+| --- | --- | --- | --- |
+| `data-stepwise-case` | Stepwise → ADO (a case, or the set-up check) | `toExtensionClip`, `toExtensionCheck` in `src/core.js` | `decodePayload` in `payload.js` |
+| `data-stepwise-receipt` | ADO → Stepwise (a saved case's ID, or "the check worked") | `encodeReceipt`, `encodeCheckOk` in `payload.js` | `decodeReceipt` in `src/core.js` |
+| `data-stepwise-ado-case` | ADO → Stepwise (a Test Case) | `encodeAdoCase` in `payload.js` | `decodeAdoClip` in `src/core.js` |
+
+`test.js` runs each writer through its reader. Clipboard contents can come from any web page, so
+both ends treat them as untrusted: shapes are checked, file names and IDs must look like file names
+and IDs, and HTML is rebuilt in an inert document keeping only text and basic formatting.
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `manifest.json` | Manifest V3; asks only for the two ADO sites and `scripting` |
+| `background.js` | Adds the extension to ADO tabs open at install; marks the icon on tabs where it's running |
+| `content.js` | Everything on ADO's pages: the toolbar button and panel, filling and updating the form, reading it |
+| `payload.js` | The clipboard formats (no DOM, so `test.js` can run it) |
+| `popup.html`, `popup.js` | The toolbar icon's popup: running on this tab, or Reload |
+
+## What's been checked (Nov 2026, dev.azure.com, macOS)
+
+- In Edge with the unpacked extension: a case went from Stepwise into a new Test Case with one ⌘V,
+  saved as 1002 with every step, the formatting and the description intact, and came back exactly.
+- On live ADO: the toolbar button mounts left of Save; a new Test Case opened with fields in its
+  address keeps them (title, tags, priority, area, assigned to, state); filling, saving (the page
+  moves to `/_workitems/edit/<id>` without reloading) and **Copy ID for Stepwise** produce a receipt
+  Stepwise decodes; an update review on an existing case counts changed and added steps correctly
+  and rewrites, empties, adds and deletes steps through the grid's own commands (then ADO's Revert
+  undoes it all).
 - The steps grid saves a cell from its own blur handler, and only for the cell its focus handler
   saw. A tab without window focus doesn't get those events, so `content.js` sends them itself then.
-- Copying: a saved case's steps grid shows every step's HTML, and the ID, title, area, priority, state
-  and assigned to are all on the form. **Copy for Stepwise** read work item 1001 exactly, and the
-  hidden attribute survived the browser's write to the macOS clipboard (Chrome adds a `<meta charset>`
-  in front, which is fine).
-- End to end on macOS with Edge and the unpacked extension: a case with a block, bold, italics, a
-  two-line expected result, a literal `*`, a repeat step and preconditions went from Stepwise into a
-  new Test Case with one ⌘V, and saved as work item 1002 with all five steps, the formatting and
-  the description intact. Copy for Stepwise on the reloaded work item read it all back exactly, and
-  pasting into Stepwise offered to link it to the case it came from; linking only set `ado_id`.
-- After loading (or reloading) the extension, reload ADO tabs that were already open: the extension
-  only runs on pages opened after it was loaded.
-- Not sent to ADO: tags, area, priority and assigned to (only title, steps and description fill in).
-- Not checked yet: Windows and Linux, Chrome, tags read from ADO (1002 has none), shared steps,
-  read-only forms, and a work item opened as a dialog from a board.
 
-## Not in the spike
+Not checked yet: Windows and Linux; a work item opened as a dialog from a board; shared steps and
+read-only forms (both are refused, but the detection of shared-step rows is a guess); the set-up
+check's automatic clipboard write in a real browser (it falls back to a button).
 
-- Updating a test case that already has steps, in either direction (both refuse).
-- Shared steps: on the form they're one row with the shared step's title, so they'd come in as a
-  plain step. Making them a Stepwise block needs the shared step's own work item.
-- Parameters (`@name`), attachments, and formatting beyond bold and italics.
-- Links to requirements. The form's Related Work control could probably be read and driven the same
-  way; this is the one place the API would be a clear win.
-- Writing the new work item's ID back into the case after Save.
-- Importing a whole suite: Test Plans' CSV export is the better route for that.
-- Self-hosted Azure DevOps Server URLs, the work item form opened as a dialog from a board, packaging
-  for the Chrome Web Store / Edge Add-ons.
+## Not done
+
+- Tags, area, priority and assigned to on **updates** (new cases get them from the page address).
+- "Changed in both places" warnings: an update always shows the difference and lets you decide.
+- Shared steps as Stepwise blocks, parameters, attachments, formatting beyond bold and italics.
+- Self-hosted Azure DevOps Server addresses, Firefox, store packaging.
+- Links to requirements: the one place ADO's API would be a clear win.
