@@ -49,11 +49,16 @@ Load it: in Chrome or Edge, open `chrome://extensions` (or `edge://extensions`),
   and assigned to are all on the form. **Copy for Stepwise** read work item 1001 exactly, and the
   hidden attribute survived the browser's write to the macOS clipboard (Chrome adds a `<meta charset>`
   in front, which is fine).
-- Not checked yet:
-  - ⌘V in a real Chrome/Edge with the extension loaded (the built-in test browser doesn't fire paste
-    events for ⌘V).
-  - ⌘V in the Stepwise app itself, especially with nothing focused.
-  - Tags (1001 has none), shared steps, and read-only forms.
+- End to end on macOS with Edge and the unpacked extension: a case with a block, bold, italics, a
+  two-line expected result, a literal `*`, a repeat step and preconditions went from Stepwise into a
+  new Test Case with one ⌘V, and saved as work item 1002 with all five steps, the formatting and
+  the description intact. Copy for Stepwise on the reloaded work item read it all back exactly, and
+  pasting into Stepwise offered to link it to the case it came from; linking only set `ado_id`.
+- After loading (or reloading) the extension, reload ADO tabs that were already open: the extension
+  only runs on pages opened after it was loaded.
+- Not sent to ADO: tags, area, priority and assigned to (only title, steps and description fill in).
+- Not checked yet: Windows and Linux, Chrome, tags read from ADO (1002 has none), shared steps,
+  read-only forms, and a work item opened as a dialog from a board.
 
 ## Not in the spike
 
