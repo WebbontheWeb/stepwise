@@ -223,6 +223,17 @@ select.field {
 .brand .logo { width: 22px; height: 22px; }
 .top .btn.ghost { font-size: var(--fs-sm); }
 .btn.ghost[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.btn.ghost[aria-disabled="true"]:hover { background: transparent; color: var(--ink-2); }
+/* Send to ADO: one control in two parts. Hovering it fills both; the part under the pointer more. */
+.split { display: inline-flex; flex: none; gap: 1px; border-radius: 7px; }
+.split .btn { border-radius: 0; }
+.split .split-main { border-radius: 7px 0 0 7px; }
+.split .split-more { border-radius: 0 7px 7px 0; padding: 0 5px; }
+.split .split-more .icon { width: 14px; height: 14px; }
+.split:hover .btn.ghost:not([aria-pressed="true"]):not([aria-disabled="true"]), .split .split-more[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
+.split .btn.ghost:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--ink) 9%, var(--sunken)); }
+.split .btn.ghost[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--accent) 18%, var(--accent-soft)); }
 .top-sep { flex: none; width: 1px; height: 20px; margin: 0 4px; background: var(--line-2); }
 .proj { display: flex; align-items: center; gap: 7px; min-width: 0; height: 30px; padding: 0 8px 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); overflow: hidden; cursor: pointer; }
 .proj:hover, .proj:focus-visible { background: var(--sunken); }
@@ -250,6 +261,13 @@ select.field {
 .mi-name { font-weight: var(--w-medium); }
 .mi-sub { font-size: var(--fs-xs); color: var(--muted); }
 .menu-sep { height: 1px; margin: 6px 4px; background: var(--line); }
+.menu.send-menu { width: 330px; }
+.send-menu .mi-name { white-space: normal; }
+.menu.add-menu { width: 260px; }
+.menu-item:focus-visible { outline-offset: -2px; }
+.menu-item .mi-text { flex: 1; }
+.mi-kbd { align-self: center; flex: none; }
+.mi-end { align-self: center; flex: none; display: inline-grid; color: var(--muted); }
 .menu-note { margin: 6px 10px; font-size: var(--fs-xs); color: var(--muted); text-wrap: pretty; }
 .menu-note.foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .proj .name { font-weight: var(--w-medium); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -343,6 +361,22 @@ select.field {
 .tag { font-size: var(--fs-xs); color: var(--muted); }
 .doc-head .tag::before { content: "·"; margin-right: 10px; color: var(--muted); }
 .tag.ado { color: var(--accent); font-weight: var(--w-medium); text-decoration: none; }
+/* Sent with the extension, waiting for the ID ADO gives it. */
+.tag.waiting { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--ink-2); }
+.tag.waiting b { font-weight: var(--w-medium); color: var(--ink); }
+.tag.waiting .link { font-size: inherit; }
+.wait-how { color: var(--muted); }
+.wait-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--warn); }
+.tag.waiting .wait-dot { animation: wait-pulse 1.6s ease-in-out infinite; }
+@keyframes wait-pulse { 50% { opacity: .35; } }
+.tag.waiting .wait-x { width: 22px; height: 22px; margin-left: -2px; }
+.tag.waiting .wait-x .icon { width: 13px; height: 13px; }
+/* Waiting takes more room than the other states: the file name gives way first, then the hint. */
+@container (max-width: 880px) {
+  .doc-head:has(.tag.waiting) .path { display: none; }
+  .doc-head .tag.waiting::before { content: none; }
+}
+@container (max-width: 560px) { .wait-how { display: none; } }
 a.tag.ado:hover { text-decoration: underline; }
 
 .title-input { width: 100%; border: 0; background: transparent; padding: 2px 0; font-size: var(--fs-xl); font-weight: var(--w-strong); letter-spacing: -.015em; border-radius: 4px; }
@@ -523,7 +557,6 @@ strong { font-weight: var(--w-strong); }
 .cs-sep { width: 1px; height: 22px; margin: 0 4px; background: var(--line-2); }
 .ado-after { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--ink-2); }
 .ado-after .mini { width: 10ch; }
-.cn-mode { margin: 0 0 10px; }
 .main.copying .selbar { bottom: 66px; }
 .main.copying .step, .main.copying .title-input { scroll-margin: 12px 0 64px; }
 .step.copysrc { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
@@ -622,7 +655,7 @@ strong { font-weight: var(--w-strong); }
 .opt { margin-bottom: 12px; }
 .opt .lbl { margin-bottom: 5px; }
 .export-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 6px; }
-details.bulk { margin: 0 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: var(--fs-sm); color: var(--ink-2); }
+details.bulk { margin: 4px 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: var(--fs-sm); color: var(--ink-2); }
 details.bulk summary { cursor: pointer; font-weight: var(--w-medium); color: var(--ink); }
 details.bulk[open] summary { margin-bottom: 12px; }
 details.bulk .export-actions { margin: 4px 0 10px; }
@@ -641,14 +674,7 @@ ol.how b { font-weight: var(--w-medium); color: var(--ink); }
 .copycell { display: block; width: 100%; min-height: 30px; padding: 6px 8px; border: 0; background: transparent; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: copy; }
 .copycell:hover { background: var(--accent-soft); }
 .copycell.copied { background: var(--accent); color: var(--accent-ink); }
-.copynext { margin: 6px 0 20px; padding: 12px 14px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-.cn-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.cn-head .count { font-variant-numeric: tabular-nums; }
-.cn-btn { width: 100%; height: 40px; justify-content: center; font-size: var(--fs-md); }
-.cn-btn span, .cn-btn { overflow: hidden; text-overflow: ellipsis; }
-.cn-next { margin-top: 8px; padding: 6px 9px; border-radius: 6px; background: var(--sunken); color: var(--ink-2); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .cn-done { margin: 8px 0 0; color: var(--accent); font-size: var(--fs-sm); font-weight: var(--w-medium); }
-.cn-actions { display: flex; gap: 6px; margin-top: 10px; }
 .copycell.next { box-shadow: inset 0 0 0 2px var(--accent); }
 .copycell.todo { background: var(--warn-soft); }
 .btn.primary.todo { background: var(--warn); border-color: var(--warn); color: var(--surface); }
@@ -673,6 +699,34 @@ dialog::backdrop { background: rgb(10 12 14 / .38); }
 .ca-label { font-weight: var(--w-medium); }
 .ca-sub { font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .claude-action.primary .ca-sub { color: inherit; opacity: .8; }
+.claude-action { background: transparent; text-align: left; cursor: pointer; }
+.ca-sub.wrap { white-space: normal; }
+.dlg .two-up { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+@media (max-width: 520px) { .dlg .two-up { grid-template-columns: 1fr; } }
+
+/* Set up the browser extension. */
+dialog:has([data-setup]) { width: min(560px, calc(100vw - 32px)); }
+.dlg .setup-status { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 7px 10px; border-radius: 8px; background: var(--sunken); color: var(--ink-2); font-size: var(--fs-sm); font-weight: var(--w-medium); }
+.setup-status .wait-dot { background: var(--muted); }
+.dlg .setup-status.ok { background: var(--accent-soft); color: var(--accent); }
+.setup-status.ok .wait-dot { background: var(--accent); }
+.setup-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.setup-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; }
+.setup-n { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--sunken); color: var(--ink-2); font-size: var(--fs-xs); font-weight: var(--w-strong); }
+.setup-step h3 { margin: 1px 0 4px; font-size: var(--fs-md); font-weight: var(--w-strong); }
+.setup-step p { margin: 0 0 6px; font-size: var(--fs-sm); }
+.setup-step .help { margin: 6px 0 0; }
+.setup-check:not(:empty) { margin-top: 10px; }
+.dlg .setup-next { color: var(--ink); font-weight: var(--w-medium); }
+.dlg .setup-done { display: flex; align-items: center; gap: 8px; color: var(--accent); font-weight: var(--w-medium); }
+
+/* Update a case from ADO. */
+.dlg .ado-summary { color: var(--ink); font-weight: var(--w-medium); }
+.ado-skipped { margin: 0 0 12px; padding-left: 18px; font-size: var(--fs-sm); color: var(--warn); }
+.ado-skipped li { margin-bottom: 4px; }
+.ado-skipped .link { font-size: inherit; }
+.ado-changes { max-height: 42vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.ado-changes .diff { font-size: var(--fs-xs); }
 .dlg textarea.transcript { min-block-size: 8lh; max-block-size: 20lh; }
 .transcript.drop { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .dlg .file-list { margin: 0 0 12px; padding-left: 20px; color: var(--ink-2); }

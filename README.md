@@ -113,24 +113,35 @@ This repository contains only the app and fictional demo data. Your test cases n
 
 The **Links** tab holds the requirements a case covers (ADO work item IDs) and related test cases.
 Related links show on both cases. **Requirements coverage** shows which requirements have cases.
-Set your ADO project URL under Settings to make IDs clickable.
+Set your ADO project URL under Settings to make IDs clickable; they open in the browser chosen
+under *Open ADO in*.
 
 ADO's paste and CSV import don't carry links, so these stay in Stepwise. Add them in ADO by hand if
 you need them there.
 
 ## Getting cases into ADO
 
-On a case's **Export** tab:
+**Send to ADO** in the top bar sends the open case. The first time, Stepwise asks how you want to
+send cases (you can change it in Settings, under *Send to ADO uses*):
 
-- **Copy one cell at a time**: for filling in a Test Case work item by hand (no Test Plans access
-  needed). Each click copies the next cell (title, then each step's action and expected result,
-  then the description) and moves on. Empty cells are skipped for you. After pasting, ⌘Tab (Alt+Tab)
-  back and press Space to copy the next one.
-- **Copy to ADO** (top bar, or **Copy side by side with ADO** on the Export tab) is the same thing
-  for working with Stepwise next to ADO. A strip under the steps shows the next cell, with Back,
-  Copy and Skip, and the row it comes from is highlighted in the editor. When every cell is done,
-  type the new work item's ID into the strip and it's saved in the case. Two optional helpers, both
-  off until you turn them on in the strip and remembered for next time:
+- **With the browser extension** (Chrome, Edge, Arc, Brave, Vivaldi). Stepwise copies the case and
+  opens ADO: the case's own work item if it has an ADO ID, otherwise a new Test Case with its tags,
+  priority, area path, assigned to and state already filled in. Press ⌘V (Ctrl+V) on that page and
+  the extension fills in the title, steps and description. If a cell still says TODO, Stepwise asks
+  first. Until the new work item's ID is known, the case header says **Sent — waiting for its ADO
+  ID**: after you save in ADO, click **✓ #1234 — Copy ID for Stepwise** (the Stepwise button next
+  to Save) and press ⌘V anywhere in Stepwise, and the case is linked. You can also type the ID, or
+  press ✕ to stop waiting; it stops by itself after 30 minutes.
+
+  For a case that's already in ADO, Send to ADO opens its work item instead. Press ⌘V there and the
+  extension shows what will change ("Steps: 2 changed, 1 added") and updates the steps, title and
+  description when you click **Update**. You still press Save.
+- **Cell by cell** (no extension needed): copy mode. A strip under the steps shows the next cell,
+  with Back, Copy and Skip, and the row it comes from is highlighted in the editor. Each Copy copies
+  the next cell (title, then each step's action and expected result, then the description); empty
+  cells are skipped. When every cell is done, type the new work item's ID into the strip and it's
+  saved in the case. Two optional helpers, both off until you turn them on in the strip and
+  remembered for next time:
   - **Keep on top** keeps Stepwise above other windows, so a narrow Stepwise can sit over the
     browser.
   - **A copy shortcut** copies the next cell from any app, so you never leave ADO: press it, paste,
@@ -141,22 +152,45 @@ On a case's **Export** tab:
 
   A cell with a TODO is never copied on the first press: the strip (and, with the shortcut, Stepwise
   coming to the front) tells you, and a second press copies it anyway.
+
+The menu next to Send to ADO has both ways whatever you chose, **Copy for the extension without
+opening ADO** (for when the right page is already open), **Get a case from ADO**, **Export CSV**,
+**Set up the browser extension** and **Open ADO in**. Stepwise opens every ADO link (Send to ADO,
+the ADO ID in a case's header, requirement links) in the browser you choose there; Safari and
+Firefox can't run the extension, so they're marked "cell by cell only".
+
+**Set up the browser extension** (also in Settings) walks through installing it (for now: Load
+unpacked with the `extension/` folder; it switches itself on in ADO tabs that are already open), your ADO project
+address, the browser, and **Check the extension**: Stepwise copies a test message and opens your
+ADO project; press ⌘V there, then ⌘V back in Stepwise, and it shows "Connected" with the browser and
+the extension's version.
+
+A case's **Preview** tab shows exactly what every route sends, numbered the way ADO numbers it, so
+"Repeat steps" stays correct. Click any cell to copy just that cell. Choose how blocks go out:
+written out every time, written out once with later uses turned into "Repeat steps 3–5", or as one
+step naming the block. Repeats either say "Repeat steps 3–6" or are written out again. Under **With
+Test Plans access**:
+
 - **Copy for ADO grid**: in Test Plans, open the suite, switch to Grid view, click the first empty
   Title cell and paste.
-- **Click any cell** in the preview to copy just that cell.
-- **CSV**: for Test Plans' *Import test cases from CSV*. The **Export CSV** button in the top bar
-  exports many cases at once; Stepwise asks where to save the file.
-
-Choose how blocks go out: written out every time, written out once with later uses turned into
-"Repeat steps 3–5", or as one step naming the block. Repeats either say "Repeat steps 3–6"
-(numbered to match what ADO receives) or are written out again.
+- **CSV**: for Test Plans' *Import test cases from CSV*. **Export CSV** in the Send to ADO menu
+  exports many cases at once; Stepwise asks where to save the file. Put the new ADO IDs into the
+  cases afterwards so later CSVs update them instead of creating duplicates.
 
 In narrower windows (say, side by side with ADO) the case list (at 1000 px and below) and the
 details panel (at 1240 px and below) slide in from the edges instead of taking room from the steps,
-so the Export tab stays one click away on the rail.
+so the Preview tab stays one click away on the rail.
 
-After the first import, put the ADO ID into the case so later CSVs update it instead of creating
-a duplicate.
+### Getting cases from ADO
+
+With the extension, open a saved Test Case in ADO, click **Copy for Stepwise**, and press ⌘V
+anywhere in Stepwise (or use **Paste a case from ADO** under the **+** at the top of the case list).
+A case that isn't here yet is added with its ADO ID. One that is (same ADO ID) is compared with what
+Stepwise would send: Stepwise lists what changed in ADO ("Step 4 expected result changed · Step 6
+added · State: Design → Ready"), shows the changes to the case file if you ask, and updates the
+case when you choose **Update** (with Undo). Steps that come from a block or a "Repeat steps" can't
+be written back, because ADO only has the written-out text: they're listed as not applied, with a
+link to the block.
 
 ## Working with AI
 
@@ -254,7 +288,7 @@ duplicate titles) as you type.
 
 - The builds aren't code-signed or notarized yet (see Install).
 - ADO's grid view paste has been built from the documented format. If your title lands in the
-  wrong place, switch "Title when pasting" on the Export tab.
+  wrong place, switch "Title when pasting" under With Test Plans access on the Preview tab.
 - The CSV columns follow ADO's test case export. If your organization's import complains, compare
   against an export from your own project.
 
@@ -266,7 +300,7 @@ duplicate titles) as you type.
 | `src/core.js` | File format, export, checks and diffs (no UI) |
 | `src/sample.js` | Fictional demo data |
 | `src/workspace.js` | The AGENTS.md, CLAUDE.md and commands added to test case folders, and the Work with AI prompts |
-| `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant, and copy mode's shortcut and Keep on top |
+| `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant and the browser ADO opens in, and copy mode's shortcut and Keep on top |
 | `test.js` | `node test.js` runs the format, export and workspace file tests; `cargo test` in `src-tauri/` runs the backend's |
 | `.github/workflows/` | CI, and release builds for macOS, Windows and Linux |
 

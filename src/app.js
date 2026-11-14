@@ -47,6 +47,8 @@
     export: '<path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
     pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
     collapse: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M8 10l2 2-2 2"/>',
+    send: '<path d="M20.5 3.5 10 14"/><path d="m20.5 3.5-6.5 17-4-6.5-6.5-4z"/>',
+    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
     grip: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
   };
   function icon(name) {
@@ -82,6 +84,7 @@
   const isMac = /Mac/i.test(navigator.platform);
   const MOD = isMac ? '⌘' : 'Ctrl+';
   const ALT = isMac ? '⌥' : 'Alt+';
+  const PASTE = isMac ? '⌘V' : 'Ctrl+V';
 
   // ---------- state ----------
 
@@ -112,7 +115,12 @@
     away: new Map(), // folder -> its disk texts when you switched away from it
     conflicts: new Map(), // path -> your unsaved version, when the file changed on disk meanwhile
     copyFlash: null,
-    assistant: null, // 'claude' | 'claude-code' | 'codex', from Stepwise's settings
+    // Stepwise's own settings (the app's config folder, not the test case folder). save_settings
+    // writes the whole object, so it's only ever saved whole, through saveSettings.
+    settings: { assistant: null, browser: null, send_with: null, extension_seen: false },
+    browsers: null, // [{ id, name, extension }] installed here, once asked for
+    extCheck: null, // { browser, version } from "Check the extension", this session
+    waiting: new Map(), // case id -> { until, timer }: sent with the extension, waiting for its ADO ID
   };
   const P = () => state.project;
 
@@ -145,6 +153,58 @@
   function adoUrl(id) {
     const base = safeBaseUrl(P().settings.adoBaseUrl);
     return base ? `${base}/_workitems/edit/${encodeURIComponent(id)}` : null;
+  }
+
+  // ---------- Stepwise's settings and the browser ADO opens in ----------
+
+  function saveSettings(patch) {
+    Object.assign(state.settings, patch);
+    return invoke('save_settings', { settings: { ...state.settings } }).catch(e => console.error(e));
+  }
+  function markExtensionSeen() {
+    if (!state.settings.extension_seen) saveSettings({ extension_seen: true });
+  }
+
+  // Names for browsers that may no longer be installed (ids from src-tauri/src/browsers.rs).
+  const BROWSER_NAMES = {
+    edge: 'Microsoft Edge', chrome: 'Google Chrome', arc: 'Arc', brave: 'Brave', vivaldi: 'Vivaldi',
+    opera: 'Opera', chromium: 'Chromium', safari: 'Safari', firefox: 'Firefox',
+  };
+  const browserName = id => (id ? state.browsers?.find(b => b.id === id)?.name || BROWSER_NAMES[id] || id : 'Default browser');
+  async function loadBrowsers() {
+    if (!state.browsers) state.browsers = await invoke('list_browsers').catch(() => []);
+    return state.browsers;
+  }
+
+  // ADO's own sites, and the host of this project's ADO address (Azure DevOps Server).
+  function isAdoUrl(url) {
+    let host;
+    try { host = new URL(url).hostname.toLowerCase(); } catch (e) { return false; }
+    if (host === 'dev.azure.com' || host.endsWith('.visualstudio.com')) return true;
+    const base = safeBaseUrl(P().settings.adoBaseUrl);
+    return !!base && new URL(base).hostname.toLowerCase() === host;
+  }
+
+  // Web links open outside the app: ADO links in the browser chosen for ADO, anything else in the
+  // default browser. If the chosen browser has gone, the default is used and you're told once.
+  // With `quiet`, the caller says so instead: the result is then the sentence to put first in its
+  // own message ('' when there's nothing to tell), or null when the link couldn't be opened.
+  const missingBrowserTold = new Set();
+  async function openWeb(url, quiet) {
+    const browser = isAdoUrl(url) ? state.settings.browser || null : null;
+    try {
+      const found = await invoke('open_url', { url, browser });
+      let note = '';
+      if (browser && found === false && !missingBrowserTold.has(browser)) {
+        missingBrowserTold.add(browser);
+        note = `Couldn’t find ${browserName(browser)}, so ADO opened in your default browser.`;
+        if (!quiet) toast(note, null, 6000);
+      }
+      return quiet ? note : true;
+    } catch (err) {
+      toast(`Couldn’t open the link: ${err}`);
+      return quiet ? null : false;
+    }
   }
 
   // ---------- files ----------
@@ -896,6 +956,7 @@
     setDrawer('side', false);
     LS.set('sw.sel', sel);
     if (state.mode === 'folder' && state.current) { state.current.sel = sel; saveFolders(); }
+    renderTop(); // Send to ADO depends on the open case
     renderSide();
     renderMain();
     renderPanel();
@@ -1024,19 +1085,154 @@
       proj,
       h('span', { class: 'save', id: 'save' }),
       h('div', { class: 'spacer' }),
-      h('button', {
-        class: 'btn ghost', type: 'button', title: 'Copy this case into ADO one cell at a time, side by side', 'aria-pressed': String(!!state.copyMode),
-        onclick: () => setCopyMode(!state.copyMode),
-      }, icon('copy'), h('span', { class: 't-label' }, 'Copy to ADO')),
-      h('button', { class: 'btn ghost', type: 'button', title: 'Export CSV', onclick: exportDialog }, icon('download'), h('span', { class: 't-label' }, 'Export CSV')),
+      sendButton(),
       h('button', { class: 'btn ghost', type: 'button', title: 'Open this folder in your AI assistant', onclick: aiDialog }, icon('sparkle'), h('span', { class: 't-label' }, 'Work with AI')),
-      h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and export', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
+      h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and preview', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
       h('span', { class: 'top-sep', 'aria-hidden': 'true' }),
       iconBtn('gear', 'Settings', settingsDialog),
       state.mode === 'demo' ? h('button', { class: 'btn', type: 'button', title: 'Choose a folder to keep test cases in', onclick: () => openFolder() },
         icon('folder'), h('span', { class: 't-label' }, 'Open folder')) : null,
     ].filter(Boolean));
     setSave(state.saveState);
+  }
+
+  // Send to ADO, and a menu with the other ways in and out of ADO. The main part does what you
+  // chose the first time (the extension, or copy mode cell by cell). While copy mode is on it shows
+  // pressed, and pressing it leaves copy mode.
+  const openCase = () => (state.sel?.kind === 'case' ? currentItem() : null);
+  function sendButton() {
+    const c = openCase();
+    const how = state.settings.send_with;
+    const title = state.copyMode ? 'Leave copy mode'
+      : !c ? 'Open a test case to send it to ADO'
+        : how === 'cells' ? 'Copy this case into ADO cell by cell, side by side'
+          : c.ado_id ? `Update ADO #${c.ado_id}: copy the case and open it in ADO` : 'Copy this case and open a new Test Case in ADO';
+    return h('div', { class: 'split', role: 'group', 'aria-label': 'Send to ADO' },
+      h('button', {
+        class: 'btn ghost split-main', type: 'button', title, 'aria-disabled': c || state.copyMode ? null : 'true',
+        'aria-pressed': state.copyMode || how === 'cells' ? String(!!state.copyMode) : null,
+        onclick() {
+          if (state.copyMode) return setCopyMode(false);
+          if (c) sendToAdo(c);
+        },
+      }, icon('send'), h('span', { class: 't-label' }, 'Send to ADO')),
+      h('button', {
+        class: 'btn ghost split-more', type: 'button', title: 'More ways to send, and getting cases from ADO', 'aria-label': 'More ways to send to ADO',
+        'aria-haspopup': 'menu', 'aria-expanded': String(popOpen('sendmenu')), 'aria-controls': 'sendmenu',
+        popovertarget: 'sendmenu', onclick: hasPopover ? null : () => setPop('sendmenu', !popOpen('sendmenu')),
+      }, icon('chevdown')));
+  }
+
+  // Menu items: a check or icon, a name with an optional second line, and a shortcut.
+  function menuItem({ label, sub, kbd, ic, end, checked, disabled, run, keepOpen, current }) {
+    return h('button', {
+      class: 'menu-item', type: 'button', role: checked != null ? 'menuitemradio' : 'menuitem', disabled,
+      'aria-checked': checked != null ? String(!!checked) : null, 'aria-current': current ? 'true' : null,
+      onclick() { if (!keepOpen) closePops(); run(); },
+    }, h('span', { class: 'mi-check' }, ic ? icon(ic) : checked ? icon('check') : null),
+      h('span', { class: 'mi-text' }, h('span', { class: 'mi-name' }, label), sub ? h('span', { class: 'mi-sub' }, sub) : null),
+      kbd ? h('kbd', { class: 'mi-kbd' }, kbd) : null,
+      end ? h('span', { class: 'mi-end' }, icon(end)) : null);
+  }
+  const menuSep = () => h('div', { class: 'menu-sep', role: 'separator' });
+
+  function renderSendMenu(view) {
+    const menu = $('#sendmenu');
+    const c = openCase();
+    const how = state.settings.send_with;
+    const needCase = c ? null : 'Open a test case first';
+    if (view === 'browser') {
+      const list = state.browsers || [];
+      const pick = id => menuItem({
+        label: id ? browserName(id) : 'Default browser', checked: (state.settings.browser || null) === id,
+        sub: id ? (list.find(b => b.id === id)?.extension ? 'Works with the extension' : 'Cell by cell only') : 'Whatever your system opens links in',
+        run() { saveSettings({ browser: id }); toast(`ADO links open in ${id ? browserName(id) : 'your default browser'}.`); },
+      });
+      menu.replaceChildren(...[
+        menuItem({ label: 'Back', ic: 'chevleft', keepOpen: true, run: () => { renderSendMenu(); menu.querySelector('.menu-item:last-of-type')?.focus(); } }),
+        h('div', { class: 'menu-head' }, 'Open ADO in'),
+        pick(null), ...list.map(b => pick(b.id)),
+        state.settings.browser && !list.some(b => b.id === state.settings.browser) ? pick(state.settings.browser) : null,
+      ].filter(Boolean));
+      return;
+    }
+    menu.replaceChildren(
+      menuItem({ label: 'Send with the browser extension', sub: needCase || (how === 'extension' ? 'The Send to ADO button does this' : 'Copies the case and opens it in ADO'), disabled: !c, run: () => sendToAdo(c, 'extension') }),
+      menuItem({ label: 'Send cell by cell (no extension)', sub: needCase || (how === 'cells' ? 'The Send to ADO button does this' : 'You paste each cell yourself'), disabled: !c, run: () => sendToAdo(c, 'cells') }),
+      menuItem({ label: 'Copy for the extension without opening ADO', sub: needCase || 'For when ADO is already open', disabled: !c, run: () => sendToAdo(c, 'extension', { open: false }) }),
+      menuSep(),
+      menuItem({ label: 'Get a case from ADO…', kbd: PASTE, run: pasteFromAdoDialog }),
+      menuItem({ label: 'Export CSV…', sub: 'For Test Plans’ CSV import', run: exportDialog }),
+      menuSep(),
+      menuItem({ label: 'Set up the browser extension…', run: setupDialog }),
+      menuItem({
+        label: `Open ADO in: ${browserName(state.settings.browser)}`, end: 'chevron', keepOpen: true,
+        async run() { await loadBrowsers(); renderSendMenu('browser'); menu.querySelector('.menu-item[aria-checked="true"]')?.focus(); },
+      }));
+  }
+
+  function renderAddMenu() {
+    $('#addmenu').replaceChildren(
+      menuItem({ label: 'New test case', ic: 'plus', run: newCaseDialog }),
+      menuItem({ label: 'Paste a case from ADO', ic: 'copy', kbd: PASTE, run: pasteFromAdoDialog }));
+  }
+
+  // The Send menu and the sidebar's + menu are popovers like the folder menu, with a class instead
+  // where there's no popover API. Arrow keys move between items; closing puts focus back on the
+  // button that opened it.
+  const POPS = {
+    sendmenu: { anchor: () => $('#top .split-more'), render: () => renderSendMenu(), alignEnd: true },
+    addmenu: { anchor: () => $('#side .add-btn'), render: renderAddMenu, alignEnd: true },
+  };
+  const popOpen = id => { const m = document.getElementById(id); return !!m && (hasPopover ? m.matches(':popover-open') : m.classList.contains('open')); };
+  function setPop(id, open) {
+    const m = document.getElementById(id);
+    if (open === popOpen(id)) return;
+    if (hasPopover) return open ? m.showPopover() : m.hidePopover();
+    if (open) POPS[id].render();
+    m.classList.toggle('open', open);
+    afterPop(id, open);
+  }
+  function closePops() { for (const id of Object.keys(POPS)) setPop(id, false); }
+  function placePop(id) {
+    const a = POPS[id].anchor();
+    if (a) placeMenu(document.getElementById(id), a, { alignEnd: POPS[id].alignEnd });
+  }
+  function afterPop(id, open) {
+    const m = document.getElementById(id);
+    const a = POPS[id].anchor();
+    a?.setAttribute('aria-expanded', String(open));
+    if (open) {
+      placePop(id);
+      m.style.visibility = '';
+      m.querySelector('.menu-item:not(:disabled)')?.focus();
+    } else if (m.contains(document.activeElement) || document.activeElement === document.body) {
+      a?.focus();
+    }
+  }
+  function setupPops() {
+    for (const id of Object.keys(POPS)) {
+      const m = document.getElementById(id);
+      m.addEventListener('beforetoggle', e => { if (e.newState === 'open') { m.style.visibility = 'hidden'; POPS[id].render(); } });
+      m.addEventListener('toggle', e => afterPop(id, e.newState === 'open'));
+      m.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !hasPopover) { e.preventDefault(); setPop(id, false); return; }
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const items = [...m.querySelectorAll('.menu-item:not(:disabled)')];
+        const at = items.indexOf(document.activeElement);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+          : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      });
+    }
+    if (!hasPopover) {
+      document.addEventListener('pointerdown', e => {
+        for (const id of Object.keys(POPS)) {
+          if (popOpen(id) && !e.target.closest(`#${id}`) && !POPS[id].anchor()?.contains(e.target)) setPop(id, false);
+        }
+      });
+    }
   }
 
   // ---------- rendering: sidebar ----------
@@ -1065,7 +1261,11 @@
 
     const cases = sortedCases().filter(c => matches(c, q));
     kids.push(h('div', { class: 'sec' }, `Test cases · ${Object.keys(P().cases).length}`,
-      h('span', { class: 'sec-tools' }, iconBtn('download', 'Paste a test case from ADO', pasteFromAdoDialog), iconBtn('plus', 'New test case', newCaseDialog))));
+      h('button', {
+        class: 'icon-btn add-btn', type: 'button', title: 'New test case, or paste one from ADO', 'aria-label': 'Add a test case',
+        'aria-haspopup': 'menu', 'aria-expanded': String(popOpen('addmenu')), 'aria-controls': 'addmenu',
+        popovertarget: 'addmenu', onclick: hasPopover ? null : () => setPop('addmenu', !popOpen('addmenu')),
+      }, icon('plus'))));
     const groups = new Map();
     for (const c of cases) {
       const g = c.suite || 'No suite';
@@ -1379,7 +1579,6 @@
 
   function renderCase(c) {
     const suites = [...new Set(Object.values(P().cases).map(o => o.suite).filter(Boolean))].sort();
-    const url = c.ado_id && adoUrl(c.ado_id);
     const details = detailsDisclosure(c,
       [sumChip(c.suite || 'No suite', 'suite', 'Suite'), sumChip(c.state, 'state', 'State'), sumChip(`Priority ${c.priority}`, 'priority', 'Priority'),
         sumChip(c.tags.join(', '), 'tags', 'Tags'), sumChip(c.area && `Area: ${c.area}`, 'area', 'Area path'),
@@ -1391,7 +1590,10 @@
         field('Priority', selectEl(c, 'priority', [['1', '1 · Highest'], ['2', '2'], ['3', '3'], ['4', '4 · Lowest']])),
         field('Area path', input(c, 'area', { placeholder: 'Project\\Area' }), 'wide'),
         field('Assigned to', input(c, 'assigned', { placeholder: 'Name or email' })),
-        field('ADO ID', input(c, 'ado_id', { inputmode: 'numeric', placeholder: 'Add it after importing' })),
+        field('ADO ID', h('input', {
+          class: 'field', value: c.ado_id || '', inputmode: 'numeric', placeholder: 'Add it after importing', 'data-key': 'ado_id',
+          oninput(e) { c.ado_id = e.target.value.trim().replace(/^#/, ''); touch(c); refreshAdoStatus(c); },
+        })),
         field('Tags', h('input', {
           class: 'field', value: c.tags.join(', '), placeholder: 'comma, separated', 'data-key': 'tags',
           oninput(e) { c.tags = e.target.value.split(/[,;]/).map(t => t.trim()).filter(Boolean); touch(c); },
@@ -1409,9 +1611,7 @@
     return h('div', { class: 'doc' },
       h('div', { class: 'doc-head' },
         h('span', { class: 'path', title: 'File name in your folder' }, `cases/${c.id}.md`),
-        c.ado_id
-          ? (url ? h('a', { class: 'tag ado', href: url, target: '_blank', rel: 'noopener' }, `ADO #${c.ado_id}`) : h('span', { class: 'tag ado' }, `ADO #${c.ado_id}`))
-          : h('span', { class: 'tag' }, 'Not in ADO yet'),
+        adoStatus(c, details),
         h('div', { class: 'acts' },
           focusBtn('test case'),
           h('span', { class: 'acts-sep', 'aria-hidden': 'true' }),
@@ -1423,6 +1623,56 @@
       }),
       details, pre,
       renderSteps(c));
+  }
+
+  // Where the case stands in ADO: not there yet, sent and waiting for the ID ADO gives it, or linked.
+  function adoStatus(c, details) {
+    const waiting = isWaiting(c); // also ends the wait once the case has an ID
+    if (c.ado_id) {
+      const url = adoUrl(c.ado_id);
+      return url ? h('a', { class: 'tag ado', id: 'ado-status', href: url, target: '_blank', rel: 'noopener', title: `Open ADO #${c.ado_id} in ${browserName(state.settings.browser)}` }, `ADO #${c.ado_id}`)
+        : h('span', { class: 'tag ado', id: 'ado-status', title: 'Add your ADO project address in Settings to open it from here' }, `ADO #${c.ado_id}`);
+    }
+    if (!waiting) return h('span', { class: 'tag', id: 'ado-status' }, 'Not in ADO yet');
+    const typeIt = () => {
+      const d = details || $('#main .case-details');
+      if (!d) return;
+      d.open = true;
+      requestAnimationFrame(() => d.querySelector('[data-key="ado_id"]')?.focus());
+    };
+    return h('span', { class: 'tag waiting', id: 'ado-status', role: 'status' },
+      h('span', { class: 'wait-dot', 'aria-hidden': 'true' }),
+      h('b', {}, 'Sent — waiting for its ADO ID'),
+      h('span', { class: 'wait-how' }, ` · after saving in ADO, click Copy ID for Stepwise, then press ${PASTE} here, or `, h('button', { class: 'link', type: 'button', onclick: typeIt }, 'type it')),
+      h('button', { class: 'icon-btn wait-x', type: 'button', title: 'Stop waiting for the ADO ID', 'aria-label': 'Stop waiting for the ADO ID', onclick: () => stopWaiting(c) }, icon('x')));
+  }
+  function refreshAdoStatus(c) {
+    const el = $('#main #ado-status');
+    if (el && currentItem() === c) el.replaceWith(adoStatus(c));
+    if (currentItem() === c) renderTop();
+  }
+
+  // After Send to ADO, a case without an ADO ID waits for one (from the extension's receipt, or
+  // typed in) for half an hour. Kept in memory only.
+  const WAIT_MS = 30 * 60 * 1000;
+  function isWaiting(c) {
+    const w = state.waiting.get(c.id);
+    if (!w) return false;
+    if (String(c.ado_id || '').trim() || w.until <= Date.now()) { stopWaiting(c, true); return false; }
+    return true;
+  }
+  function startWaiting(c) {
+    stopWaiting(c, true);
+    const timer = setTimeout(() => stopWaiting(c), WAIT_MS);
+    state.waiting.set(c.id, { until: Date.now() + WAIT_MS, timer });
+    refreshAdoStatus(c);
+  }
+  function stopWaiting(c, quiet) {
+    const w = state.waiting.get(c.id);
+    if (!w) return;
+    clearTimeout(w.timer);
+    state.waiting.delete(c.id);
+    if (!quiet) refreshAdoStatus(c);
   }
 
   // Opening a block from a case remembers where you were, for the block page's Back link.
@@ -2046,16 +2296,26 @@
     focusStep(b.steps[0].id);
   }
 
+  // ADO's rich text, through an inert document, into the Markdown Stepwise keeps. Stepwise sends
+  // preconditions at the end of the description under "**Preconditions:**"; they're split back out.
+  function adoToMarkdown(d) {
+    const md = html => (html ? domToInline(new DOMParser().parseFromString(html, 'text/html').body).trim() : '');
+    let description = md(d.description), preconditions = '';
+    const pre = description.match(/(?:^|\n)[ \t]*\*\*Preconditions:\*\*[ \t]*(?:\n|$)/);
+    if (pre) {
+      preconditions = description.slice(pre.index + pre[0].length).trim();
+      description = description.slice(0, pre.index).trim();
+    }
+    return { ...d, description, preconditions, steps: d.steps.map(s => ({ action: md(s.action), expected: md(s.expected) })) };
+  }
+
   // A Test Case the browser extension copied from ADO becomes a case here, with its ADO ID so later
-  // exports update it. One already here (same ADO ID) is opened, never overwritten. A case with the
-  // same title and no ADO ID is probably where it came from (sent with the extension, then saved in
-  // ADO), so linking it is offered first.
+  // exports update it. One already here (same ADO ID) is updated from it, after you've seen what
+  // changes. A case with the same title and no ADO ID is probably where it came from (sent with the
+  // extension, then saved in ADO), so linking it is offered first.
   async function importAdoCase(d) {
     const existing = Object.values(P().cases).find(o => String(o.ado_id) === d.ado_id);
-    if (existing) {
-      select({ kind: 'case', id: existing.id });
-      return toast(`ADO ${d.ado_id} is already here as “${existing.title || existing.id}”. Nothing was changed.`);
-    }
+    if (existing) return updateFromAdo(existing, adoToMarkdown(d));
     const norm = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
     const source = Object.values(P().cases).find(o => !String(o.ado_id || '').trim() && norm(o.title) === norm(d.title));
     if (source) {
@@ -2072,16 +2332,7 @@
         return toast(`Linked “${source.title}” to ADO ${d.ado_id}.`);
       }
     }
-    // ADO's rich text, through an inert document, into the Markdown Stepwise keeps.
-    const md = html => (html ? domToInline(new DOMParser().parseFromString(html, 'text/html').body).trim() : '');
-    // Stepwise sends preconditions at the end of the description under "**Preconditions:**"; split
-    // them back out.
-    let description = md(d.description), preconditions = '';
-    const pre = description.match(/(?:^|\n)[ \t]*\*\*Preconditions:\*\*[ \t]*(?:\n|$)/);
-    if (pre) {
-      preconditions = description.slice(pre.index + pre[0].length).trim();
-      description = description.slice(0, pre.index).trim();
-    }
+    const { description, preconditions, steps } = adoToMarkdown(d);
     const id = S.uniqueSlug(d.title || `ado ${d.ado_id}`, usedIds(P().cases));
     const c = S.parseCase(id, '');
     const cur = currentItem();
@@ -2090,8 +2341,8 @@
       tags: d.tags, description, preconditions, suite: cur && cur.kind === 'case' ? cur.suite : '',
     });
     const taken = new Set();
-    c.steps = d.steps.map(s => {
-      const step = S.newStep('action', taken, { action: md(s.action), expected: md(s.expected) });
+    c.steps = steps.map(s => {
+      const step = S.newStep('action', taken, { action: s.action, expected: s.expected });
       taken.add(step.id);
       return step;
     });
@@ -2101,6 +2352,100 @@
     select({ kind: 'case', id });
     const n = d.steps.length;
     toast(`Added ADO ${d.ado_id} with ${plural(n, 'step')}.`);
+  }
+
+  // A case pasted from ADO that's already here: compare it with what Stepwise sends and offer to
+  // take ADO's changes. Rows from a block or a repeat can't be written back, so they're listed.
+  async function updateFromAdo(c, ado) {
+    if (currentItem() !== c) select({ kind: 'case', id: c.id });
+    const id = ado.ado_id;
+    const diff = S.compareAdoCase(P(), c, ado, state.exportOpts);
+    if (diff.same) return toast(`Already matches ADO #${id}.`);
+    const summary = S.summarizeAdoChanges(diff);
+    const skipped = diff.steps.filter(d => !d.apply);
+    const n = d => `Step ${d.index + 1}`;
+    const what = d => (d.change === 'removed' ? 'removed in ADO' : 'changed in ADO');
+    const skippedRow = d => h('li', {},
+      d.why === 'block' ? [`${n(d)} ${what(d)} inside the block “${d.blockTitle}” — not applied. `,
+        P().blocks[d.block] ? h('button', { class: 'link', type: 'button', onclick() { $('#dialog').close(); openBlockFrom(d.block, c, d.src); } }, 'Open block') : null]
+        : d.why === 'repeat' ? `${n(d)} ${what(d)}, part of a repeat — not applied.`
+          : d.why === 'referenced' ? `${n(d)} removed in ADO, but a “Repeat steps” here starts or ends at it — not applied.`
+            : `${n(d)} ${what(d)}, but here it’s a broken reference — not applied.`);
+    // Show changes: the case file before and after, the same view as for outside changes.
+    const after = S.applyAdoChanges(P(), JSON.parse(JSON.stringify(c)), diff);
+    const changes = h('div', { class: 'ado-changes', hidden: true }, renderDiff(S.diffLines(serialize(c), serialize(after))));
+    const r = await ask({
+      title: diff.applicable ? `Update “${c.title || 'Untitled test case'}” from ADO #${id}?` : `Nothing to update from ADO #${id}`,
+      body: h('div', {},
+        summary.length ? h('p', { class: 'ado-summary' }, summary.join(' · ')) : h('p', {}, `“${c.title || 'Untitled test case'}” differs from ADO #${id} only where Stepwise can’t write ADO’s changes back:`),
+        skipped.length ? h('ul', { class: 'ado-skipped' }, skipped.map(skippedRow)) : null,
+        diff.applicable ? changes : null),
+      buttons: diff.applicable
+        ? [{ label: 'Cancel' }, {
+          label: 'Show changes',
+          run(e) {
+            changes.hidden = !changes.hidden;
+            e.currentTarget.textContent = changes.hidden ? 'Show changes' : 'Hide changes';
+          },
+        }, { label: 'Update', value: 'ok', primary: true }]
+        : [{ label: 'Close', value: null, primary: true }],
+    });
+    if (r !== 'ok') return;
+    const before = JSON.parse(JSON.stringify(c));
+    S.applyAdoChanges(P(), c, diff);
+    touch(c);
+    renderAll();
+    toast(`Updated from ADO #${id}.`, {
+      label: 'Undo',
+      run() {
+        for (const k of Object.keys(c)) delete c[k];
+        Object.assign(c, before);
+        touch(c);
+        renderAll();
+        toast('Undone.');
+      },
+    }, 10000);
+  }
+
+  // The extension's receipt after a case sent from here was saved in ADO: link the case it names.
+  async function onReceipt(r) {
+    const id = r.ado_id;
+    const c = P().cases[r.file];
+    const holder = Object.values(P().cases).find(o => o !== c && String(o.ado_id || '').trim() === id);
+    const name = o => o.title || o.id;
+    const link = o => {
+      o.ado_id = id;
+      touch(o);
+      stopWaiting(o, true);
+      select({ kind: 'case', id: o.id });
+      toast(`Linked “${name(o)}” to ADO #${id}.`);
+    };
+    if (c && String(c.ado_id || '').trim() === id) {
+      if (currentItem() !== c) select({ kind: 'case', id: c.id });
+      return toast(`Already linked to ADO #${id}.`);
+    }
+    if (holder) return toast(`ADO #${id} is already linked to “${name(holder)}”.`, { label: 'Open it', run: () => select({ kind: 'case', id: holder.id }) });
+    if (c && String(c.ado_id || '').trim()) {
+      const was = String(c.ado_id).trim();
+      const a = await ask({
+        title: `“${name(c)}” is linked to ADO #${was}. Link it to #${id} instead?`,
+        body: `The extension says this case was just saved in ADO as #${id}. Linking it to #${id} means Send to ADO updates that work item from now on.`,
+        buttons: [{ label: `Keep #${was}`, value: null }, { label: `Link to #${id}`, value: 'link', primary: true }],
+      });
+      if (a === 'link') link(c);
+      return;
+    }
+    if (c) return link(c);
+    // The case it names is gone or was renamed: try its title, as for a pasted ADO case.
+    const norm = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const source = r.title && Object.values(P().cases).find(o => !String(o.ado_id || '').trim() && norm(o.title) === norm(r.title));
+    if (!source) return toast(`Couldn’t find “${r.title || r.file}” here, so ADO #${id} wasn’t linked to anything. Type the ID into its case’s details.`, null, 8000);
+    const a = await ask({
+      title: 'Link to the case it came from?',
+      body: `“${source.title}” is here without an ADO ID. Linking gives it ID ${id}, so Send to ADO updates that work item from now on. Its steps here aren’t changed.`,
+      buttons: [{ label: 'Cancel' }, { label: `Link to ADO ${id}`, value: 'link', primary: true }],
+    });
+    if (a === 'link') link(source);
   }
 
   // For when ⌘V with nothing focused doesn't reach the window: a box to paste into.
@@ -2201,7 +2546,7 @@
 
   function panelTabs(item) {
     if (!item) return [];
-    return item.kind === 'case' ? [['links', 'Links', 'link'], ['checks', 'Checks', 'checks'], ['export', 'Export', 'export']] : [['links', 'Used by', 'link'], ['checks', 'Checks', 'checks']];
+    return item.kind === 'case' ? [['links', 'Links', 'link'], ['checks', 'Checks', 'checks'], ['export', 'Preview', 'eye']] : [['links', 'Used by', 'link'], ['checks', 'Checks', 'checks']];
   }
   function panelTab(item) {
     const tabs = panelTabs(item);
@@ -2395,7 +2740,7 @@
     return seq;
   }
 
-  // Where "Copy one cell at a time" is in a case: the cells, and the next one to copy.
+  // Where copy mode is in a case: the cells, and the next one to copy.
   function copyState(c) {
     const rows = S.flatten(P(), c, state.exportOpts);
     const seq = copySequence(c, rows);
@@ -2592,75 +2937,45 @@
     return 'copied';
   }
 
-  function copyButtonLabel(c, pos, next) {
-    if (!next.text) return `Skip ${next.label} (empty)`;
-    if (todoBlocks(c, pos, next)) return `${cap(next.label)} has a TODO`;
-    if (S.hasTodo(next.text)) return `Copy ${next.label} anyway`;
-    return `Copy ${next.label}`;
-  }
-
+  // The Preview tab: what every route to ADO sends (Send to ADO, copy mode, the grid and CSV), and
+  // the options that decide it. Clicking a cell copies just that cell.
   function renderExport(c) {
-    const { rows, seq, pos, next } = copyState(c);
-    const setPos = (p, flash) => setCopyPos(c, p, flash);
-    const refresh = () => { renderPanel(); updateLiveLabels(); };
+    const { rows, seq, pos } = copyState(c);
+    const refresh = () => { renderPanel(); updateLiveLabels(); renderCopyStrip(); };
     const indexOf = key => seq.findIndex(s => s.key === key);
     const copyCell = (key, text, label) => {
       const i = indexOf(key);
       return h('button', {
-        class: `copycell${i === pos ? ' next' : ''}${S.hasTodo(text) ? ' todo' : ''}`, type: 'button', title: `Copy ${label}`,
+        class: `copycell${state.copyMode && i === pos ? ' next' : ''}${S.hasTodo(text) ? ' todo' : ''}`, type: 'button', title: `Copy ${label}`,
         async onclick() {
-          // Copying a cell by hand also moves "Copy next" to the cell after it.
-          if (await copyRich(text)) setPos(i + 1, `Copied ${label}.`);
+          // Copying a cell by hand also moves copy mode on to the cell after it.
+          if (await copyRich(text)) setCopyPos(c, i + 1, `Copied ${label}.`);
         },
       }, richText(text));
     };
     const hasBlocks = c.steps.some(s => s.type === 'use');
     const hasRepeats = c.steps.some(s => s.type === 'repeat');
 
-    const copyBox = h('div', { class: 'copynext' },
-      h('div', { class: 'cn-head' }, h('h3', {}, 'Copy one cell at a time'), h('span', { class: 'count' }, `${pos} of ${seq.length}`)),
-      h('p', { class: 'help' }, `For filling in a Test Case work item. Each click copies the next cell. Tip: after pasting, ${isMac ? '⌘Tab' : 'Alt+Tab'} back here and press Space.`),
-      state.copyMode ? null : h('button', { class: 'btn small cn-mode', type: 'button', onclick: () => setCopyMode(true) }, icon('copy'), 'Copy side by side with ADO'),
-      next
-        ? h('button', {
-            class: `btn primary cn-btn${todoBlocks(c, pos, next) ? ' todo' : ''}`, type: 'button', 'data-key': 'copy-next',
-            onclick: () => copyNext(c),
-          }, icon('copy'), h('span', {}, copyButtonLabel(c, pos, next)))
-        : h('div', {}, h('p', { class: 'allgood' }, icon('check'), `All ${seq.length} cells done`), adoIdInput(c)),
-      next && next.text ? richText(next.text, 'div', { class: 'cn-next' }) : null,
-      state.copyFlash ? h('p', { class: 'cn-done', role: 'status' }, state.copyFlash) : null,
-      h('div', { class: 'cn-actions' },
-        h('button', { class: 'btn small', type: 'button', disabled: pos === 0, onclick: () => setPos(pos - 1) }, 'Back'),
-        h('button', { class: 'btn small', type: 'button', disabled: pos === 0, onclick: () => setPos(0) }, 'Start over')));
-
     return [
       h('div', { class: 'psec' },
-        h('h3', {}, 'Send this case to ADO'),
-        h('p', { class: 'help' }, 'Steps are numbered the way ADO will number them, so “Repeat steps” stays correct.'),
+        h('h3', {}, 'What ADO receives'),
+        h('p', { class: 'help' }, 'Steps are numbered the way ADO will number them, so “Repeat steps” stays correct. Send to ADO, copy mode and CSV all send this.'),
         hasBlocks ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Blocks'), seg('blocks', [['inline', 'Write the steps out every time'], ['once', 'Write them out once, then “Repeat steps”'], ['name', 'One step naming the block']], refresh, true)) : null,
         hasRepeats ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Repeats'), seg('repeats', [['text', 'Say “Repeat steps 3–6”'], ['inline', 'Write the steps out again']], refresh)) : null,
-        copyBox,
-        // Spike: the browser extension in extension/ fills a new Test Case from this one paste.
-        h('div', { class: 'export-actions' },
-          h('button', {
-            class: 'btn', type: 'button',
-            async onclick() {
-              // Like copy mode, a TODO never goes to ADO unnoticed: say so before copying.
-              const todos = seq.filter(s => S.hasTodo(s.text));
-              if (todos.length) {
-                const r = await ask({
-                  title: `${plural(todos.length, 'cell')} still ${todos.length === 1 ? 'says' : 'say'} TODO`,
-                  body: `${cap(todos.slice(0, 3).map(s => s.label).join(', '))}${todos.length > 3 ? ', …' : ''}. Copy the case anyway?`,
-                  buttons: [{ label: 'Cancel' }, { label: 'Copy anyway', value: 'ok', primary: true }],
-                });
-                if (!r) return;
-              }
-              const { html, text } = S.toExtensionClip(c.title, rows, seq.find(s => s.key === 'desc')?.text || '');
-              if (await copyText(text, html)) toast('Copied. Paste anywhere on a new ADO Test Case with the Stepwise extension installed.');
-            },
-          }, icon('copy'), 'Copy for the browser extension')),
-        h('details', { class: 'bulk' },
-        h('summary', {}, 'Send it all at once (needs Test Plans access)'),
+        h('table', { class: 'preview' },
+          h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Step action'), h('th', {}, 'Expected result'))),
+          h('tbody', {},
+            h('tr', {}, h('td', { class: 'n' }, 'T'), h('td', { colspan: 2 }, copyCell('title', c.title, 'title'))),
+            rows.map((r, i) => h('tr', { class: `k-${r.kind}`, title: r.block ? `From block: ${r.block}` : null },
+              h('td', { class: 'n' }, i + 1),
+              h('td', {}, copyCell(`a${i}`, r.action, `step ${i + 1} action`)),
+              h('td', {}, copyCell(`e${i}`, r.expected, `step ${i + 1} expected result`)))),
+            indexOf('desc') >= 0 ? h('tr', {}, h('td', { class: 'n' }, 'D'), h('td', { colspan: 2 }, copyCell('desc', seq[indexOf('desc')].text, 'description'))) : null)),
+        h('div', { class: 'legend' }, h('span', {}, 'Click any cell to copy it.'), hasBlocks && h('span', { class: 'b' }, h('b', {}, '#'), ' from a block'), hasRepeats && h('span', { class: 'r' }, h('b', {}, '#'), ' repeat')),
+        state.copyFlash && !state.copyMode ? h('p', { class: 'cn-done', role: 'status' }, state.copyFlash) : null),
+      h('details', { class: 'bulk' },
+        h('summary', {}, 'With Test Plans access'),
+        h('p', { class: 'help' }, 'Send a whole case, or many, at once through Test Plans.'),
         h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Title when pasting'), seg('titleRow', [['own', 'On its own row'], ['first', 'On the step 1 row']], refresh)),
         h('div', { class: 'export-actions' },
           h('button', {
@@ -2673,20 +2988,233 @@
           }, icon('download'), 'CSV')),
         h('ol', { class: 'how' },
           h('li', {}, h('b', {}, 'Grid: '), 'in Test Plans, open the suite, switch to Grid view, click the first empty Title cell and paste. Save.'),
-          h('li', {}, h('b', {}, 'CSV: '), 'in Test Plans, open the suite, choose Import test cases from CSV, and pick the file. Rows with an ADO ID update that case.'),
+          h('li', {}, h('b', {}, 'CSV: '), 'in Test Plans, open the suite, choose Import test cases from CSV, and pick the file. Rows with an ADO ID update that case. Export CSV in the Send to ADO menu does many cases at once.'),
           h('li', {}, 'Afterwards, put the new ADO ID into the case here so later CSVs update it instead of making a copy.'))),
-        h('h3', { class: 'preview-head' }, 'Preview'),
-        h('table', { class: 'preview' },
-          h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Step action'), h('th', {}, 'Expected result'))),
-          h('tbody', {},
-            h('tr', {}, h('td', { class: 'n' }, 'T'), h('td', { colspan: 2 }, copyCell('title', c.title, 'title'))),
-            rows.map((r, i) => h('tr', { class: `k-${r.kind}`, title: r.block ? `From block: ${r.block}` : null },
-              h('td', { class: 'n' }, i + 1),
-              h('td', {}, copyCell(`a${i}`, r.action, `step ${i + 1} action`)),
-              h('td', {}, copyCell(`e${i}`, r.expected, `step ${i + 1} expected result`)))),
-            indexOf('desc') >= 0 ? h('tr', {}, h('td', { class: 'n' }, 'D'), h('td', { colspan: 2 }, copyCell('desc', seq[indexOf('desc')].text, 'description'))) : null)),
-        h('div', { class: 'legend' }, h('span', {}, 'Click any cell to copy it.'), hasBlocks && h('span', { class: 'b' }, h('b', {}, '#'), ' from a block'), hasRepeats && h('span', { class: 'r' }, h('b', {}, '#'), ' repeat'))),
     ];
+  }
+
+  // ---------- Send to ADO ----------
+  // With the browser extension: Stepwise copies the case and opens the page to paste it on (the
+  // linked work item, or a new Test Case with its fields filled in from the address); ⌘V there fills
+  // in the rest. Cell by cell: copy mode. Stepwise can't see the browser, so it asks once which.
+
+  async function sendToAdo(c, how, { open = true } = {}) {
+    if (!c || c.kind !== 'case') return toast('Open a test case first.');
+    if (!how) {
+      how = state.settings.send_with;
+      if (!how) {
+        how = await chooseSendWith();
+        if (!how) return;
+        // The first time with the extension, make sure it's installed and working, then send.
+        if (how === 'extension' && !state.settings.extension_seen) await setupDialog();
+      }
+    }
+    if (how === 'cells') return setCopyMode(true);
+
+    const rows = S.flatten(P(), c, state.exportOpts);
+    const seq = copySequence(c, rows);
+    // Like copy mode, a TODO never goes to ADO unnoticed: say so before copying.
+    const todos = seq.filter(s => S.hasTodo(s.text));
+    if (todos.length) {
+      const r = await ask({
+        title: `${plural(todos.length, 'cell')} still ${todos.length === 1 ? 'says' : 'say'} TODO`,
+        body: `${cap(todos.slice(0, 3).map(s => s.label).join(', '))}${todos.length > 3 ? ', …' : ''}. Send anyway?`,
+        buttons: [{ label: 'Cancel' }, { label: 'Send anyway', value: 'ok', primary: true }],
+      });
+      if (!r) return;
+    }
+    let base = safeBaseUrl(P().settings.adoBaseUrl);
+    if (open && !base && !state.askedAdoBase) {
+      state.askedAdoBase = true;
+      base = await askAdoBase();
+    }
+    const id = String(c.ado_id || '').trim();
+    const { html, text } = S.toExtensionClip(c.title, rows, seq.find(s => s.key === 'desc')?.text || '', { file: c.id, ado_id: id });
+    if (!(await copyText(text, html))) return;
+    if (!id) startWaiting(c);
+    const help = { label: 'Nothing happened?', run: setupDialog };
+    const where = id ? `test case #${id}` : 'the new Test Case';
+    if (!open) return toast(`Copied. Press ${PASTE} on ${id ? `test case #${id}` : 'a new Test Case'} in ADO.`, help, 9000);
+    if (!base) return toast(`Copied. Open ${id ? `test case #${id}` : 'a new Test Case'} in ADO and press ${PASTE}.`, help, 9000);
+    const note = await openWeb(id ? adoUrl(id) : newTestCaseUrl(base, c), true);
+    if (note == null) return;
+    toast(`${note ? note + ' ' : ''}Copied. Press ${PASTE} on ${where}.`, help, 9000);
+  }
+
+  // A new Test Case with the fields ADO takes from the address filled in (tags, priority, area,
+  // assigned to and state; the title too while the address stays short enough for every browser).
+  function newTestCaseUrl(base, c, withTitle = true) {
+    const q = [];
+    const add = (field, value) => {
+      value = String(value ?? '').trim();
+      if (value) q.push(`${encodeURIComponent(`[${field}]`)}=${encodeURIComponent(value)}`);
+    };
+    if (withTitle) add('System.Title', c.title);
+    add('System.Tags', (c.tags || []).join('; '));
+    add('Microsoft.VSTS.Common.Priority', c.priority);
+    add('System.AreaPath', c.area);
+    add('System.AssignedTo', c.assigned);
+    add('System.State', c.state);
+    const url = `${base}/_workitems/create/Test%20Case${q.length ? `?${q.join('&')}` : ''}`;
+    // The extension fills the title anyway, so it's the first thing to go.
+    return withTitle && url.length > 1800 ? newTestCaseUrl(base, c, false) : url;
+  }
+
+  // The project's ADO address, the same field as in Settings (saved in stepwise.json). Returns the
+  // cleaned address, or null if it was left out or isn't a web address.
+  function setAdoBase(text) {
+    const value = String(text || '').trim();
+    if (value && !safeBaseUrl(value)) return null;
+    if (value !== (P().settings.adoBaseUrl || '')) {
+      P().settings.adoBaseUrl = value;
+      touch('settings');
+      renderPanel();
+      if (state.sel?.kind === 'case') rerenderMain();
+    }
+    return safeBaseUrl(value);
+  }
+  const ADO_PLACEHOLDER = 'https://dev.azure.com/your-org/your-project';
+  const BAD_ADDRESS = 'Use a web address starting with https://';
+
+  async function askAdoBase() {
+    const error = h('p', { class: 'field-error', role: 'alert' });
+    const r = await ask({
+      title: 'Your ADO project address',
+      body: 'Stepwise opens the new Test Case there. It’s the same address as in Settings, saved in stepwise.json.',
+      input: { placeholder: ADO_PLACEHOLDER },
+      extra: [error],
+      buttons: [{ label: 'Skip' }, { label: 'Save', value: 'ok', primary: true }],
+      validate(v) {
+        error.textContent = !v.trim() ? 'Paste the address of your ADO project, or choose Skip.' : safeBaseUrl(v) ? '' : BAD_ADDRESS;
+        return !error.textContent;
+      },
+    });
+    return r ? setAdoBase(r.text) : null;
+  }
+
+  async function chooseSendWith() {
+    let chosen = null;
+    const choice = (value, label, sub) => h('button', {
+      class: 'claude-action', type: 'button', onclick() { chosen = value; $('#dialog').close(); },
+    }, h('span', { class: 'ca-label' }, label), h('span', { class: 'ca-sub wrap' }, sub));
+    await ask({
+      title: 'How do you want to send cases to ADO?',
+      body: h('div', {},
+        h('div', { class: 'claude-actions' },
+          choice('extension', 'With the browser extension', 'Fills in the Test Case for you. Chrome, Edge and similar browsers.'),
+          choice('cells', 'Cell by cell', 'No extension needed. You paste each cell yourself.')),
+        h('p', { class: 'help' }, 'You can change this in Settings. The other way is always in the menu next to Send to ADO.')),
+      buttons: [{ label: 'Cancel' }],
+    });
+    if (chosen) {
+      saveSettings({ send_with: chosen });
+      renderTop();
+    }
+    return chosen;
+  }
+
+  // A select of the browsers ADO can open in. Safari and Firefox can't run the extension.
+  function browserSelect(browsers) {
+    const el = h('select', { class: 'field', 'aria-label': 'Open ADO in' },
+      h('option', { value: '' }, 'Default browser'),
+      browsers.map(b => h('option', { value: b.id }, `${b.name} — ${b.extension ? 'works with the extension' : 'cell by cell only'}`)));
+    const cur = state.settings.browser || '';
+    if (cur && !browsers.some(b => b.id === cur)) el.append(h('option', { value: cur }, `${browserName(cur)} — not found`));
+    el.value = cur;
+    return el;
+  }
+
+  // Set up the browser extension: install it, the project's ADO address, which browser ADO opens
+  // in, and a round trip that shows it works. While this is open, a paste of the extension's answer
+  // lands here (see the paste handler), through setupView.
+  let setupView = null;
+  const extensionStatus = () => {
+    const r = state.extCheck;
+    if (r) return `Connected ✓ — ${r.browser || 'your browser'}${r.version ? `, extension ${r.version}` : ''}`;
+    return state.settings.extension_seen ? 'Connected' : 'Not checked yet';
+  };
+  async function setupDialog() {
+    const browsers = await loadBrowsers();
+    const extFolder = await invoke('extension_folder').catch(() => null);
+    const status = h('p', { class: 'setup-status', role: 'status' });
+    const showStatus = () => {
+      status.classList.toggle('ok', !!state.extCheck || state.settings.extension_seen);
+      status.replaceChildren(h('span', { class: 'wait-dot', 'aria-hidden': 'true' }), extensionStatus());
+    };
+    showStatus();
+    const addr = h('input', { class: 'field', value: P().settings.adoBaseUrl || '', placeholder: ADO_PLACEHOLDER, 'aria-label': 'ADO project address' });
+    const addrError = h('p', { class: 'field-error', role: 'alert' });
+    const commitAddr = () => {
+      const ok = setAdoBase(addr.value);
+      addrError.textContent = addr.value.trim() && !ok ? BAD_ADDRESS : '';
+      return ok;
+    };
+    addr.addEventListener('change', commitAddr);
+    addr.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commitAddr(); } });
+    const browser = browserSelect(browsers);
+    browser.addEventListener('change', () => { saveSettings({ browser: browser.value || null }); renderTop(); });
+    const result = h('div', { class: 'setup-check' });
+    const checkError = h('p', { class: 'field-error', role: 'alert' });
+
+    async function check() {
+      checkError.textContent = '';
+      const base = commitAddr();
+      if (!base) {
+        checkError.textContent = 'Add your ADO project address first, so Stepwise knows which page to open.';
+        addr.focus();
+        return;
+      }
+      const { html, text } = S.toExtensionCheck();
+      if (!(await copyText(text, html))) return;
+      const note = await openWeb(base, true);
+      if (note == null) return;
+      const box = h('textarea', { class: 'field', rows: 2, 'data-ado-paste': 'check', placeholder: `Press ${PASTE} here`, 'aria-label': 'Paste the extension’s answer here' });
+      const boxNote = h('p', { class: 'help', role: 'status' });
+      box.addEventListener('paste', e => {
+        // The extension's answer is taken by the window's paste handler before this runs.
+        e.preventDefault();
+        boxNote.textContent = `That isn’t the extension’s answer. Press ${PASTE} on the ADO page first: if the extension is working, it says so there and puts its answer on the clipboard.`;
+      });
+      box.addEventListener('keydown', e => { if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) e.preventDefault(); });
+      result.replaceChildren(...[
+        note ? h('p', { class: 'help' }, note) : null,
+        h('p', { class: 'setup-next' }, `Press ${PASTE} on the ADO page, then come back and press ${PASTE} here.`),
+        box, boxNote,
+        h('p', { class: 'help' }, 'Nothing in ADO? Check that it opened in a browser that has the extension. Its Stepwise icon in the toolbar says whether it’s running there, and can reload the tab.'),
+      ].filter(Boolean));
+      box.focus();
+    }
+
+    const step = (n, title, ...body) => h('li', { class: 'setup-step' }, h('span', { class: 'setup-n', 'aria-hidden': 'true' }, n), h('div', {}, h('h3', {}, title), body));
+    setupView = {
+      checked() {
+        showStatus();
+        result.replaceChildren(h('p', { class: 'setup-done' }, icon('check'), 'It works. You’re ready to send cases to ADO.'));
+        $('#dialog .btn.primary')?.focus();
+      },
+    };
+    try {
+      await ask({
+        title: 'Set up the browser extension',
+        body: h('div', { 'data-setup': '' },
+          status,
+          h('ol', { class: 'setup-steps' },
+            step(1, 'Install it',
+              h('p', {}, 'In Chrome, Edge, Arc, Brave or Vivaldi, open the extensions page, turn on Developer mode, choose Load unpacked and pick the ', h('code', {}, 'extension'), ' folder.'),
+              extFolder ? h('button', { class: 'btn small', type: 'button', onclick: () => invoke('reveal_extension_folder').catch(e => toast(`Couldn’t show the folder: ${e}`)) }, icon('folder'), isMac ? 'Show the folder in Finder' : 'Show the folder') : null,
+              h('p', { class: 'help' }, 'It switches itself on in ADO tabs that are already open.')),
+            step(2, 'Your ADO project address', addr, addrError, h('p', { class: 'help' }, 'The same address as in Settings. Saved in stepwise.json.')),
+            step(3, 'Open ADO in', browser, h('p', { class: 'help' }, 'Choose a browser that has the extension. Every ADO link in Stepwise opens there.')),
+            step(4, 'Check it works',
+              h('p', {}, 'Stepwise copies a test message and opens your ADO project. Nothing in ADO is changed.'),
+              h('button', { class: 'btn', type: 'button', onclick: check }, 'Check the extension'),
+              checkError, result))),
+        buttons: [{ label: 'Done', value: 'ok', primary: true }],
+      });
+    } finally {
+      setupView = null;
+    }
+    commitAddr();
   }
 
   // ---------- dialogs ----------
@@ -2712,7 +3240,7 @@
         inp, extra || null,
         h('div', { class: 'dlg-actions' }, buttons.map(b => h('button', {
           class: b.primary ? 'btn primary' : 'btn', type: b.primary ? 'submit' : 'button',
-          onclick: b.primary ? null : () => finish(b.value ?? null),
+          onclick: b.primary ? null : b.run || (() => finish(b.value ?? null)),
         }, b.label))));
       d.replaceChildren(form);
       d.oncancel = e => { e.preventDefault(); finish(null); };
@@ -2749,7 +3277,7 @@
     const o = state.exportOpts;
     const r = await ask({
       title: 'Export CSV for ADO',
-      body: h('p', {}, `For Test Plans → Import test cases from CSV. Blocks are ${{ inline: 'written out every time', once: 'written out once, then repeated by step number', name: 'named in one step' }[o.blocks]} and repeats ${o.repeats === 'text' ? 'say “Repeat steps …”' : 'are written out'} (change this on a case’s Export tab). The file also opens in Excel.`),
+      body: h('p', {}, `For Test Plans → Import test cases from CSV. Blocks are ${{ inline: 'written out every time', once: 'written out once, then repeated by step number', name: 'named in one step' }[o.blocks]} and repeats ${o.repeats === 'text' ? 'say “Repeat steps …”' : 'are written out'} (change this on a case’s Preview tab). The file also opens in Excel.`),
       extra: [h('span', { class: 'lbl' }, 'Which test cases'), scope],
       buttons: [{ label: 'Cancel' }, { label: 'Save CSV…', value: 'ok', primary: true }],
     });
@@ -2780,7 +3308,7 @@
       missing: 'The Codex app isn’t installed. It’s available for macOS and Windows.', get: 'Get Codex', url: 'https://developers.openai.com/codex/app',
     },
   };
-  const assistant = () => ASSISTANTS[state.assistant] ? state.assistant : 'claude';
+  const assistant = () => ASSISTANTS[state.settings.assistant] ? state.settings.assistant : 'claude';
   const assistantName = () => ASSISTANTS[assistant()].name;
 
   // With `live`, a change is saved straight away (and `live` called); otherwise the caller saves it.
@@ -2794,9 +3322,8 @@
 
   // Kept in Stepwise's own settings (the app's config folder), not in the test case folder.
   function setAssistant(value) {
-    if (!ASSISTANTS[value] || value === state.assistant) return;
-    state.assistant = value;
-    invoke('save_settings', { settings: { assistant: value } }).catch(e => console.error(e));
+    if (!ASSISTANTS[value] || value === state.settings.assistant) return;
+    saveSettings({ assistant: value });
   }
 
   function needFolder() {
@@ -2829,7 +3356,7 @@
       await invoke('open_assistant', { assistant: assistant(), prompt });
       toast(`Opened in ${a.name}. ${prompt ? 'Check the prompt, then send it. ' : ''}${a.after}`.trim(), null, 6000);
     } catch (e) {
-      if (e === 'not-installed') toast(a.missing, { label: a.get, run: () => invoke('open_url', { url: a.url }) }, 12000);
+      if (e === 'not-installed') toast(a.missing, { label: a.get, run: () => openWeb(a.url) }, 12000);
       else toast(`Couldn’t open ${a.name}: ${e}`);
     }
   }
@@ -2928,7 +3455,8 @@
   }
 
   async function settingsDialog() {
-    const url = h('input', { class: 'field', value: P().settings.adoBaseUrl || '', placeholder: 'https://dev.azure.com/your-org/your-project' });
+    const browsers = await loadBrowsers();
+    const url = h('input', { class: 'field', value: P().settings.adoBaseUrl || '', placeholder: ADO_PLACEHOLDER, 'aria-label': 'ADO project URL' });
     const buttons = [{ label: 'Cancel' }, { label: 'Save', value: 'ok', primary: true }];
     if (state.mode === 'demo') buttons.unshift({ label: 'Reset demo data', value: 'reset' });
     const addFiles = state.mode === 'folder' ? h('p', { class: 'help' },
@@ -2941,14 +3469,28 @@
         },
       }, 'Add or update the AI instruction files'), ' (AGENTS.md, CLAUDE.md and the Claude commands). Edits you made to AGENTS.md are kept.') : null;
     const ai = assistantSelect();
+    const browser = browserSelect(browsers);
+    const sendWith = h('select', { class: 'field', 'aria-label': 'Send to ADO uses' },
+      state.settings.send_with ? null : h('option', { value: '' }, 'Ask the first time'),
+      h('option', { value: 'extension' }, 'The browser extension'),
+      h('option', { value: 'cells' }, 'Cell by cell (no extension)'));
+    sendWith.value = state.settings.send_with || '';
+    let toSetup = false;
     const r = await ask({
       title: 'Settings',
-      body: h('div', {}, h('p', {}, 'Your Azure DevOps project URL. Used to make work item IDs clickable. Saved in stepwise.json.'), addFiles),
+      body: h('div', {}, h('p', {}, 'Your Azure DevOps project URL. Used to make work item IDs clickable and to open ADO from Send to ADO. Saved in stepwise.json.'), addFiles),
       extra: [h('span', { class: 'lbl' }, 'ADO project URL'), url,
+        h('div', { class: 'two-up' },
+          h('label', {}, h('span', { class: 'lbl' }, 'Open ADO in'), browser),
+          h('label', {}, h('span', { class: 'lbl' }, 'Send to ADO uses'), sendWith)),
+        h('p', { class: 'help', style: 'margin-top:6px' },
+          h('button', { class: 'link', type: 'button', onclick() { toSetup = true; $('#dialog').close(); } }, 'Set up the browser extension…'),
+          ` ${extensionStatus() === 'Not checked yet' ? 'Not checked yet.' : 'Connected.'}`),
         h('span', { class: 'lbl', style: 'margin-top:14px' }, 'AI assistant'), ai,
-        h('p', { class: 'help', style: 'margin-top:6px' }, 'Work with AI opens your folder in this app. Saved in Stepwise’s own settings, not in your folder.')],
+        h('p', { class: 'help', style: 'margin-top:6px' }, 'Work with AI opens your folder in this app. These three are saved in Stepwise’s own settings, not in your folder.')],
       buttons,
     });
+    if (toSetup) return setupDialog();
     if (r === 'reset') {
       state.project = loadFiles(window.StepwiseSample);
       LS.set('sw.demo', null);
@@ -2957,7 +3499,11 @@
       return;
     }
     if (!r) return;
-    setAssistant(ai.value);
+    saveSettings({
+      assistant: ASSISTANTS[ai.value] ? ai.value : state.settings.assistant,
+      browser: browser.value || null,
+      send_with: sendWith.value || null,
+    });
     const value = url.value.trim();
     if (value && !safeBaseUrl(value)) {
       toast('Use a web address starting with https://');
@@ -3018,8 +3564,10 @@
     placeSwitcher();
     $('#switcher .menu-item[aria-current="true"], #switcher .menu-item')?.focus();
   });
+  setupPops();
   window.addEventListener('resize', () => {
     if (menuOpen()) placeSwitcher();
+    for (const id of Object.keys(POPS)) if (popOpen(id)) placePop(id);
     if (keysOpen()) placeKeys();
     closePicker(false);
   });
@@ -3055,26 +3603,38 @@
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen()) setMenu(false); });
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
-  // Web links (ADO work items, docs) open in the default browser rather than inside the app.
+  // Web links (ADO work items, docs) open in a browser rather than inside the app: ADO's in the
+  // browser chosen for it.
   document.addEventListener('click', e => {
     const a = e.target.closest && e.target.closest('a[href]');
     if (!a || !/^https?:/i.test(a.href)) return;
     e.preventDefault();
-    invoke('open_url', { url: a.href }).catch(err => toast(`Couldn't open the link: ${err}`));
+    openWeb(a.href);
   });
-  // A paste anywhere of a Test Case the browser extension copied from ADO adds it as a case. Any
-  // other paste carries on as usual.
+  // A paste anywhere of something from the browser extension: a Test Case copied from ADO (added,
+  // or updated if it's already here), a receipt with the ADO ID a sent case was saved as, or the
+  // answer to Check the extension. Any other paste carries on as usual.
   document.addEventListener('paste', e => {
-    const d = S.decodeAdoClip(e.clipboardData?.getData('text/html'));
-    if (!d) return;
+    const html = e.clipboardData?.getData('text/html');
+    const receipt = S.decodeReceipt(html);
+    const d = receipt ? null : S.decodeAdoClip(html);
+    if (!receipt && !d) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    markExtensionSeen();
     const dlg = $('#dialog');
+    if (receipt?.kind === 'check-ok') {
+      state.extCheck = { browser: receipt.browser, version: receipt.version };
+      if (dlg.open && setupView) return setupView.checked();
+      if (dlg.open && !dlg.querySelector('[data-ado-paste]')) return toast('The Stepwise extension is working.');
+      if (dlg.open) dlg.close();
+      return toast(`The Stepwise extension is working${receipt.browser ? ` in ${receipt.browser}` : ''}.`);
+    }
     if (dlg.open) {
-      if (!dlg.querySelector('[data-ado-paste]')) return toast('Close the dialog, then paste the ADO test case again.');
+      if (!dlg.querySelector('[data-ado-paste], [data-setup]')) return toast(`Close the dialog, then paste the ${receipt ? 'receipt' : 'ADO test case'} again.`);
       dlg.close();
     }
-    importAdoCase(d);
+    if (receipt) onReceipt(receipt); else importAdoCase(d);
   }, true);
   // Files dropped anywhere but a drop box would make the window navigate to them.
   for (const type of ['dragover', 'drop']) {
@@ -3110,7 +3670,14 @@
     if (!saved || (saved.kind !== 'coverage' && !currentItem())) selectFirst();
     renderAll();
     state.folders = await invoke('load_folders').catch(() => []);
-    state.assistant = (await invoke('load_settings').catch(() => ({}))).assistant || null;
+    const stored = await invoke('load_settings').catch(() => null);
+    if (stored && typeof stored === 'object') {
+      Object.assign(state.settings, {
+        assistant: stored.assistant || null, browser: stored.browser || null,
+        send_with: stored.send_with === 'extension' || stored.send_with === 'cells' ? stored.send_with : null,
+        extension_seen: !!stored.extension_seen,
+      });
+    }
     renderTop();
     // Reopen the folder you were last working in.
     const first = state.folders[0];
