@@ -297,6 +297,73 @@ console.log('todos ok');
   console.log('receipts ok');
 }
 
+// the direct connection: the same shape checks on plain objects, message checks, tickets
+{
+  // the case object is the one inside the clipboard payload
+  const { decodePayload } = require('./extension/payload.js');
+  const ext = S.parseCase('x', `---\ntitle: Ticket case\n---\n\n## Steps\n\n1. Click **Go** \`#tk01\`\n   Expected: TODO\n`);
+  const rows = S.flatten(p, ext);
+  const obj = S.extensionCase(ext.title, rows, '', { file: 'ticket-case', ado_id: '9', copied_at: '2026-11-14T09:00:00.000Z' });
+  assert.deepStrictEqual(obj, { v: 1, kind: 'case', title: 'Ticket case', steps: [{ action: 'Click <strong>Go</strong>', expected: 'TODO' }],
+    description: '', todos: 1, file: 'ticket-case', ado_id: '9', copied_at: '2026-11-14T09:00:00.000Z' });
+  const fromClip = decodePayload(S.toExtensionClip(ext.title, rows, '', { file: 'ticket-case', ado_id: '9', copied_at: obj.copied_at }).html, h => h);
+  assert.deepStrictEqual(fromClip, (({ v, ...rest }) => rest)(obj));
+
+  // checkAdoCase / checkReceipt: decodeAdoClip and decodeReceipt's rules, without the clipboard wrapping
+  const ok = { id: '12', title: ' T\n2 ', steps: [{ action: '<b>a</b>', expected: '' }], tags: ['x', 'x', 7], priority: '3', state: 'Ready' };
+  assert.deepStrictEqual(S.checkAdoCase(ok), { ado_id: '12', title: 'T 2', area: '', priority: '3', state: 'Ready', assigned: '', tags: ['x'], steps: ok.steps, description: '' });
+  for (const bad of [null, 'x', [], { ...ok, id: 12 }, { ...ok, id: '1'.repeat(11) }, { ...ok, title: 5 }, { ...ok, steps: [{ action: 'a' }] }, { ...ok, steps: {} }])
+    assert.strictEqual(S.checkAdoCase(bad), null);
+  assert.deepStrictEqual(S.checkReceipt({ file: 'login-works', ado_id: '1002', title: 'Login\nworks' }), { file: 'login-works', ado_id: '1002', title: 'Login works' });
+  for (const bad of [null, { file: '../x', ado_id: '1' }, { file: 'a', ado_id: 1 }, { file: 'a', ado_id: '1a' }, { file: '', ado_id: '1' }, { ado_id: '1' }])
+    assert.strictEqual(S.checkReceipt(bad), null);
+
+  // messages from the extension
+  const T = 'a1b2c3d4e5f60718';
+  const chk = S.checkBridgeMessage;
+  assert.deepStrictEqual(chk({ v: 1, type: 'hello', version: '0.3.0', browser: 'Microsoft Edge' }), { type: 'hello', browser: 'Microsoft Edge', version: '0.3.0' });
+  assert.deepStrictEqual(chk({ v: 1, type: 'hello', version: { x: 1 }, browser: 'E\ndge' }), { type: 'hello', browser: 'E dge', version: '' });
+  assert.deepStrictEqual(chk({ v: 1, type: 'take-ticket', ticket: T }), { type: 'take-ticket', browser: '', ticket: T });
+  assert.deepStrictEqual(chk({ v: 1, type: 'status', ado_id: '42' }), { type: 'status', browser: '', ado_id: '42' });
+  assert.deepStrictEqual(chk({ v: 1, type: 'open-case' }), { type: 'open-case', browser: '' });
+  assert.deepStrictEqual(chk({ v: 1, type: 'saved', file: 'login-works', ado_id: '1003', title: 'Login', ticket: T }),
+    { type: 'saved', browser: '', file: 'login-works', ado_id: '1003', title: 'Login', ticket: T });
+  assert.strictEqual(chk({ v: 1, type: 'saved', file: 'login-works', ado_id: '1003' }).ticket, undefined);
+  assert.strictEqual(chk({ v: 1, type: 'ado-case', case: ok }).case.ado_id, '12');
+  for (const [bad, error] of [
+    [null, 'bad-request'], [[], 'bad-request'], ['hello', 'bad-request'], [{ type: 'hello' }, 'bad-version'], [{ v: 2, type: 'hello' }, 'bad-version'],
+    [{ v: 1, type: 'nope' }, 'unknown-type'], [{ v: 1 }, 'unknown-type'],
+    [{ v: 1, type: 'take-ticket' }, 'bad-request'], [{ v: 1, type: 'take-ticket', ticket: 'A1B2C3D4E5F60718' }, 'bad-request'], [{ v: 1, type: 'take-ticket', ticket: T + '0' }, 'bad-request'],
+    [{ v: 1, type: 'status', ado_id: 42 }, 'bad-request'], [{ v: 1, type: 'status', ado_id: '4 2' }, 'bad-request'],
+    [{ v: 1, type: 'saved', file: '../x', ado_id: '1' }, 'bad-request'], [{ v: 1, type: 'saved', file: 'x', ado_id: '1', ticket: 'nope' }, 'bad-request'],
+    [{ v: 1, type: 'ado-case', case: { ...ok, steps: null } }, 'bad-request'], [{ v: 1, type: 'ado-case' }, 'bad-request'], [{ v: 1, type: 'ado-case', case: ok, ticket: 5 }, 'bad-request'],
+  ]) assert.deepStrictEqual(chk(bad), { error }, JSON.stringify(bad));
+
+  // tickets: random, one use, ten minutes
+  const book = S.createTicketBook();
+  const t0 = 1_000_000;
+  const id = book.make({ mode: 'new', file: 'login-works', folder: '/f' }, t0);
+  assert.match(id, /^[0-9a-f]{16}$/);
+  assert.notStrictEqual(book.make({ mode: 'check' }, t0), id);
+  assert.deepStrictEqual(book.get(id), { file: 'login-works', ado_id: '', folder: '/f', mode: 'new', id, created: t0, used: false });
+  assert.deepStrictEqual(book.take('0000000000000000', t0), { error: 'unknown-ticket' });
+  assert.strictEqual(book.take(id, t0 + 1000).ticket.mode, 'new');
+  assert.deepStrictEqual(book.take(id, t0 + 2000), { error: 'used-ticket' });
+  assert.strictEqual(book.get(id).used, true); // still known, so the ID that comes back later finds its case
+  const late = book.make({ mode: 'get', ado_id: '7' }, t0);
+  assert.deepStrictEqual(book.take(late, t0 + S.TICKET_MS + 1), { error: 'expired-ticket' });
+  book.make({ mode: 'check' }, t0 + 25 * 3600 * 1000); // a day later the old ones are forgotten
+  assert.strictEqual(book.get(id), null);
+
+  // Get a case from ADO: an ID or a link to the work item
+  for (const [text, want] of [['1001', '1001'], [' #1001 ', '1001'], ['https://dev.azure.com/org/proj/_workitems/edit/1001', '1001'],
+    ['https://dev.azure.com/org/proj/_workitems/edit/1001/', '1001'], ['https://org.visualstudio.com/proj/_workitems/edit/12?src=x', '12'],
+    ['https://dev.azure.com/org/proj/_testPlans/define?planId=1&suiteId=2&workitem=345', '345'], ['https://ado.example.com/tfs/coll/proj/_workitems/edit/9#x', '9'],
+    ['', null], ['abc', null], ['12345678901', null], ['https://dev.azure.com/org/proj', null], ['javascript:alert(1)//_workitems/edit/1', null],
+    ['https://dev.azure.com/org/proj/_workitems/edit/12abc', null], ['https://x/?workitem=1;2', null]]) assert.strictEqual(S.workItemId(text), want, text);
+  console.log('direct connection ok');
+}
+
 // updating a case from ADO: compare with what was sent, apply what can be written back
 {
   const c = JSON.parse(JSON.stringify(p.cases['expense-over-limit-approval']));

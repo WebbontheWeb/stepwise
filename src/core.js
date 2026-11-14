@@ -502,9 +502,13 @@
   // `meta`: the case's file name (id), its ADO ID if it has one, and when it was copied, so the
   // extension can say which case it is, check it's pasting onto the right work item, and name the
   // case in the receipt it gives back.
-  function toExtensionClip(title, rows, description, meta = {}) {
+  /**
+   * The case as the extension takes it: on the clipboard (inside toExtensionClip's HTML) or straight
+   * from Stepwise over the direct connection (take-ticket, open-case). One shape for both routes.
+   */
+  function extensionCase(title, rows, description, meta = {}) {
     const cells = [title, ...rows.flatMap(r => [r.action, r.expected]), description];
-    const data = {
+    return {
       v: 1,
       kind: 'case',
       title: inlineToPlain(title),
@@ -515,6 +519,10 @@
       ado_id: String(meta.ado_id || ''),
       copied_at: meta.copied_at || new Date().toISOString(),
     };
+  }
+
+  function toExtensionClip(title, rows, description, meta = {}) {
+    const data = extensionCase(title, rows, description, meta);
     const html = `<div data-stepwise-case="${base64Utf8(JSON.stringify(data))}">` +
       `<p><strong>${escapeHtml(title)}</strong></p>` +
       `<ol>${rows.map(r => `<li>${inlineToHtml(r.action)}${r.expected ? `<br>Expected: ${inlineToHtml(r.expected)}` : ''}</li>`).join('')}</ol>` +
@@ -534,60 +542,163 @@
     };
   }
 
+  // What the extension hands over is untrusted, whether it comes on the clipboard or over the
+  // direct connection: the same checks apply to both. Single-line fields lose line breaks and
+  // other control characters and are capped at what ADO allows.
+  const isStr = v => typeof v === 'string';
+  const oneLine = (v, max) => (isStr(v) ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max).trim() : '');
+  const ADO_ID = /^\d{1,10}$/;
+  const FILE_ID = /^[a-z0-9][a-z0-9._-]{0,150}$/i;
+
+  function decodeData(html, attr) {
+    const m = typeof html === 'string' && html.match(new RegExp(`${attr}="([A-Za-z0-9+/=]+)"`));
+    if (!m) return null;
+    try {
+      return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]), ch => ch.charCodeAt(0))));
+    } catch {
+      return null;
+    }
+  }
+
+  /** The ADO ID a sent case was saved as, and which case: { ado_id, file, title }, or null. */
+  function checkReceipt(d) {
+    if (!d || typeof d !== 'object' || !isStr(d.ado_id) || !ADO_ID.test(d.ado_id) || !isStr(d.file) || !FILE_ID.test(d.file)) return null;
+    return { ado_id: d.ado_id, file: d.file, title: oneLine(d.title, 255) };
+  }
+
   /**
    * What the extension hands back (encodeReceipt / encodeCheckOk in extension/payload.js): the ADO
    * ID a sent case was saved as, or the answer to "Check the extension". Null for anything else.
    */
   function decodeReceipt(html) {
-    const m = typeof html === 'string' && html.match(/data-stepwise-receipt="([A-Za-z0-9+/=]+)"/);
-    if (!m) return null;
-    let d;
-    try {
-      d = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]), ch => ch.charCodeAt(0))));
-    } catch {
-      return null;
-    }
-    const str = v => typeof v === 'string';
-    const line = (v, max) => (str(v) ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max) : '');
+    const d = decodeData(html, 'data-stepwise-receipt');
     if (!d || d.v !== 1) return null;
-    if (d.kind === 'receipt' && str(d.ado_id) && /^\d{1,10}$/.test(d.ado_id) && str(d.file) && /^[a-z0-9][a-z0-9._-]{0,150}$/i.test(d.file)) {
-      return { kind: 'receipt', ado_id: d.ado_id, file: d.file, title: line(d.title, 255) };
-    }
-    if (d.kind === 'check-ok') return { kind: 'check-ok', browser: line(d.browser, 60), version: line(d.version, 20) };
+    const r = d.kind === 'receipt' && checkReceipt(d);
+    if (r) return { kind: 'receipt', ...r };
+    if (d.kind === 'check-ok') return { kind: 'check-ok', browser: oneLine(d.browser, 60), version: oneLine(d.version, 20) };
     return null;
   }
 
   /**
-   * A Test Case the browser extension copied from ADO (encodeAdoCase in extension/payload.js), or
-   * null if the HTML doesn't carry one. Anything can be on the clipboard, so the shape is checked
-   * and only known fields come out. Step and description fields are still HTML: the caller turns
-   * them into Markdown with an inert DOM.
+   * A Test Case the extension read from ADO (encodeAdoCase's object in extension/payload.js), or
+   * null if it isn't one. The shape is checked and only known fields come out. Step and description
+   * fields are still HTML: the caller turns them into Markdown with an inert DOM.
    */
-  function decodeAdoClip(html) {
-    const m = typeof html === 'string' && html.match(/data-stepwise-ado-case="([A-Za-z0-9+/=]+)"/);
-    if (!m) return null;
-    let d;
-    try {
-      d = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]), ch => ch.charCodeAt(0))));
-    } catch {
-      return null;
-    }
-    const str = v => typeof v === 'string';
-    // Single-line fields: no line breaks or other control characters, and no longer than ADO allows.
-    const line = (v, max) => (str(v) ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max).trim() : '');
-    if (!d || d.v !== 1 || !str(d.id) || !/^\d{1,10}$/.test(d.id) || !str(d.title) || !Array.isArray(d.steps) ||
-        !d.steps.every(s => s && str(s.action) && str(s.expected))) return null;
+  function checkAdoCase(d) {
+    if (!d || typeof d !== 'object' || !isStr(d.id) || !ADO_ID.test(d.id) || !isStr(d.title) || !Array.isArray(d.steps) ||
+        !d.steps.every(s => s && isStr(s.action) && isStr(s.expected))) return null;
     return {
       ado_id: d.id,
-      title: line(d.title, 255),
-      area: line(d.area, 4000),
-      priority: /^[1-4]$/.test(line(d.priority, 1)) ? line(d.priority, 1) : '2',
-      state: STATES.includes(line(d.state, 50)) ? line(d.state, 50) : 'Design',
-      assigned: line(d.assigned, 256),
-      tags: Array.isArray(d.tags) ? [...new Set(d.tags.map(t => line(t, 400)).filter(Boolean))].slice(0, 100) : [],
+      title: oneLine(d.title, 255),
+      area: oneLine(d.area, 4000),
+      priority: /^[1-4]$/.test(oneLine(d.priority, 1)) ? oneLine(d.priority, 1) : '2',
+      state: STATES.includes(oneLine(d.state, 50)) ? oneLine(d.state, 50) : 'Design',
+      assigned: oneLine(d.assigned, 256),
+      tags: Array.isArray(d.tags) ? [...new Set(d.tags.map(t => oneLine(t, 400)).filter(Boolean))].slice(0, 100) : [],
       steps: d.steps.map(s => ({ action: s.action, expected: s.expected })),
-      description: str(d.description) ? d.description.trim() : '',
+      description: isStr(d.description) ? d.description.trim() : '',
     };
+  }
+
+  /** The same, copied to the clipboard by the extension (Copy for Stepwise). */
+  function decodeAdoClip(html) {
+    const d = decodeData(html, 'data-stepwise-ado-case');
+    return d && d.v === 1 ? checkAdoCase(d) : null;
+  }
+
+  // ---------- the direct connection with the extension ----------
+  // The extension reaches Stepwise through a small helper the browser starts (src-tauri/src/bridge.rs);
+  // each message arrives as a "bridge-request" and gets one reply. See bridge-protocol.md.
+
+  const TICKET = /^[0-9a-f]{16}$/;
+
+  /**
+   * A message from the extension, checked: { type, …known fields } with the fields cleaned, or
+   * { error } to reply with. `browser` (the browser's name) may come with any message.
+   */
+  function checkBridgeMessage(m) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return { error: 'bad-request' };
+    if (m.v !== 1) return { error: 'bad-version' };
+    const out = { type: m.type, browser: oneLine(m.browser, 60) };
+    const ticket = () => {
+      if (m.ticket == null || m.ticket === '') return true;
+      if (!isStr(m.ticket) || !TICKET.test(m.ticket)) return false;
+      out.ticket = m.ticket;
+      return true;
+    };
+    switch (m.type) {
+      case 'hello':
+        return { ...out, version: oneLine(m.version, 20) };
+      case 'take-ticket':
+        return isStr(m.ticket) && TICKET.test(m.ticket) ? { ...out, ticket: m.ticket } : { error: 'bad-request' };
+      case 'open-case':
+        return out;
+      case 'status':
+        return isStr(m.ado_id) && ADO_ID.test(m.ado_id) ? { ...out, ado_id: m.ado_id } : { error: 'bad-request' };
+      case 'saved': {
+        const r = checkReceipt(m);
+        return r && ticket() ? { ...out, ...r } : { error: 'bad-request' };
+      }
+      case 'ado-case': {
+        const c = checkAdoCase(m.case);
+        return c && ticket() ? { ...out, case: c } : { error: 'bad-request' };
+      }
+      default:
+        return { error: 'unknown-type' };
+    }
+  }
+
+  const TICKET_MS = 10 * 60 * 1000;
+  // Tickets are remembered for a day: the ID can come back long after the page took its ticket.
+  const TICKET_KEEP_MS = 24 * 60 * 60 * 1000;
+
+  function newTicketId() {
+    const bytes = new Uint8Array(8);
+    globalThis.crypto.getRandomValues(bytes);
+    return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  /**
+   * One-time tickets: Stepwise puts one on the address it opens (#stepwise=…), and the extension on
+   * that page hands it back to learn what to do there. A ticket can be taken once, within 10
+   * minutes. `fields`: { mode: 'new' | 'update' | 'get' | 'check', file, ado_id, folder }.
+   */
+  function createTicketBook() {
+    const book = new Map();
+    return {
+      make(fields, now = Date.now()) {
+        for (const [id, t] of book) if (now - t.created > TICKET_KEEP_MS) book.delete(id);
+        let id;
+        do id = newTicketId(); while (book.has(id));
+        book.set(id, { file: '', ado_id: '', folder: null, ...fields, id, created: now, used: false });
+        return id;
+      },
+      get: id => book.get(id) || null,
+      take(id, now = Date.now()) {
+        const t = book.get(id);
+        if (!t) return { error: 'unknown-ticket' };
+        if (t.used) return { error: 'used-ticket' };
+        if (now - t.created > TICKET_MS) return { error: 'expired-ticket' };
+        t.used = true;
+        return { ticket: t };
+      },
+      drop: id => book.delete(id),
+      all: () => [...book.values()],
+    };
+  }
+
+  /** The work item ID in what was typed or pasted: "1001", "#1001", or a link to it. Null if none. */
+  function workItemId(text) {
+    const t = String(text || '').trim();
+    const n = t.match(/^#?\s*(\d{1,10})$/);
+    if (n) return n[1];
+    let u;
+    try { u = new URL(t); } catch { return null; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const path = u.pathname.match(/\/_workitems\/edit\/(\d{1,10})(?:\/|$)/i);
+    if (path) return path[1];
+    const q = u.searchParams.get('workitem') || u.searchParams.get('workItemId');
+    return q && ADO_ID.test(q) ? q : null;
   }
 
   const CSV_HEADER = ['ID', 'Work Item Type', 'Title', 'Test Step', 'Step Action', 'Step Expected', 'Area Path', 'Assigned To', 'State', 'Priority', 'Tags'];
@@ -831,7 +942,8 @@
     CASE_FIELDS, STATES, stepId, slugify, uniqueSlug,
     inlineToHtml, inlineToPlain, parseCase, writeCase, parseBlock, writeBlock, parseSteps, writeSteps, rangeLabel,
     createProject, blockTitleFn, resolveReferences, newStep, relatedOf, blockUsage, coverage,
-    flatten, toGridTSV, toExtensionClip, toExtensionCheck, decodeReceipt, decodeAdoClip, compareAdoCase, applyAdoChanges, summarizeAdoChanges, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
+    flatten, toGridTSV, extensionCase, toExtensionClip, toExtensionCheck, decodeReceipt, checkReceipt, decodeAdoClip, checkAdoCase,
+    checkBridgeMessage, createTicketBook, workItemId, TICKET_MS, compareAdoCase, applyAdoChanges, summarizeAdoChanges, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Stepwise = api;
