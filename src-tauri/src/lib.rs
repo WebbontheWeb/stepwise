@@ -1,4 +1,5 @@
 mod assistant;
+mod bridge;
 mod browsers;
 mod copymode;
 mod folders;
@@ -77,6 +78,11 @@ fn request_close(app: &AppHandle) {
     });
 }
 
+/// Helper mode: the browser started Stepwise to pass one message from the extension.
+pub fn run_bridge_helper(origin: &str) -> i32 {
+    bridge::run_helper(origin)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -86,6 +92,12 @@ pub fn run() {
         .manage(workspace::Workspace::default())
         .manage(workspace::Allowed::default())
         .manage(copymode::CopyShortcut::default())
+        .manage(bridge::Bridge::default())
+        .setup(|app| {
+            browsers::repair_connections();
+            bridge::start(app.handle().clone());
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !CAN_CLOSE.load(Ordering::SeqCst) {
@@ -102,6 +114,12 @@ pub fn run() {
             browsers::list_browsers,
             browsers::extension_folder,
             browsers::reveal_extension_folder,
+            browsers::connection_status,
+            browsers::connect_browsers,
+            browsers::disconnect_browsers,
+            bridge::bridge_reply,
+            bridge::bridge_owner,
+            bridge::app_version,
             hold_close,
             quit,
             folders::load_folders,
@@ -133,6 +151,7 @@ pub fn run() {
                 api.prevent_exit();
                 request_close(app);
             }
+            RunEvent::Exit => bridge::stop(app),
             _ => {}
         });
 }

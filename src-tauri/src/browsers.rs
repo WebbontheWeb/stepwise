@@ -156,3 +156,153 @@ pub fn reveal_extension_folder(app: AppHandle) -> Result<(), String> {
     let dir = extension_dir().ok_or("The extension folder isn't included in this copy of Stepwise")?;
     app.opener().reveal_item_in_dir(dir.join("manifest.json")).map_err(|e| e.to_string())
 }
+
+// ---------- the direct connection: registering with Chrome and Edge ----------
+
+/// A browser Stepwise can connect to, and where it looks for apps it may talk to (relative to
+/// ~/Library/Application Support on macOS and ~/.config on Linux). Each system reads only its own.
+#[allow(dead_code)]
+struct Host {
+    id: &'static str,
+    mac: &'static str,
+    linux: &'static str,
+}
+const HOSTS: &[Host] = &[
+    Host { id: "chrome", mac: "Google/Chrome", linux: "google-chrome" },
+    Host { id: "edge", mac: "Microsoft Edge", linux: "microsoft-edge" },
+];
+
+fn hosts_dir(h: &Host) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    #[cfg(target_os = "macos")]
+    return Some(home.join("Library/Application Support").join(h.mac).join("NativeMessagingHosts"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return Some(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join(h.linux).join("NativeMessagingHosts"));
+    #[allow(unreachable_code)]
+    {
+        let _ = (home, h);
+        None
+    }
+}
+fn manifest_file(h: &Host) -> Option<PathBuf> {
+    Some(hosts_dir(h)?.join(format!("{}.json", crate::bridge::HOST_NAME)))
+}
+fn manifest(exe: &std::path::Path) -> serde_json::Value {
+    serde_json::json!({
+        "name": crate::bridge::HOST_NAME,
+        "description": "Stepwise: lets the Stepwise extension send test cases to and from the Stepwise app",
+        "path": exe.to_string_lossy(),
+        "type": "stdio",
+        "allowed_origins": [crate::bridge::EXTENSION_ORIGIN],
+    })
+}
+/// The executable a registration points at, if there is one.
+fn registered(h: &Host) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(manifest_file(h)?).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("path")?.as_str().map(PathBuf::from)
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Connection {
+    pub id: String,
+    pub name: String,
+    /// The browser is installed here.
+    pub installed: bool,
+    /// Stepwise is registered with it (pointing at this copy of Stepwise).
+    pub connected: bool,
+    /// Registered, but pointing at another copy of Stepwise.
+    pub stale: bool,
+    /// The direct connection works on this system (not yet on Windows).
+    pub available: bool,
+}
+
+#[tauri::command]
+pub fn connection_status() -> Vec<Connection> {
+    let exe = std::env::current_exe().ok();
+    HOSTS
+        .iter()
+        .map(|h| {
+            let known = KNOWN.iter().find(|k| k.id == h.id).unwrap();
+            let reg = registered(h);
+            Connection {
+                id: h.id.into(),
+                name: known.name.into(),
+                installed: locate(known).is_some(),
+                connected: reg.is_some() && reg == exe,
+                stale: reg.is_some() && reg != exe,
+                available: cfg!(unix),
+            }
+        })
+        .collect()
+}
+
+/// Registers Stepwise with each installed Chrome / Edge. No admin rights: it's a file in the
+/// browser's own folder for this user.
+#[tauri::command]
+pub fn connect_browsers() -> Result<Vec<Connection>, String> {
+    if !cfg!(unix) {
+        return Err("The direct connection isn't available on Windows yet".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    for h in HOSTS {
+        let known = KNOWN.iter().find(|k| k.id == h.id).unwrap();
+        if locate(known).is_none() {
+            continue;
+        }
+        let file = manifest_file(h).ok_or("no home folder")?;
+        std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&manifest(&exe)).map_err(|e| e.to_string())?;
+        std::fs::write(&file, text).map_err(|e| e.to_string())?;
+    }
+    Ok(connection_status())
+}
+
+/// Removes what Connect added.
+#[tauri::command]
+pub fn disconnect_browsers() -> Vec<Connection> {
+    for h in HOSTS {
+        if let Some(f) = manifest_file(h) {
+            if std::fs::read_to_string(&f).is_ok_and(|t| t.contains(crate::bridge::HOST_NAME)) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+    }
+    connection_status()
+}
+
+/// At start: a registration that points at a Stepwise that no longer exists (the app was moved
+/// or replaced) is pointed at this one. One that points at another copy that still exists (say,
+/// a development build beside the installed app) is left alone.
+pub fn repair_connections() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    for h in HOSTS {
+        if let (Some(file), Some(path)) = (manifest_file(h), registered(h)) {
+            if path != exe && !path.exists() {
+                if let Ok(text) = serde_json::to_string_pretty(&manifest(&exe)) {
+                    let _ = std::fs::write(file, text);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_names_only_the_extension() {
+        let m = manifest(std::path::Path::new("/Applications/Stepwise.app/Contents/MacOS/stepwise"));
+        assert_eq!(m["name"], crate::bridge::HOST_NAME);
+        assert_eq!(m["type"], "stdio");
+        assert_eq!(m["allowed_origins"], serde_json::json!([crate::bridge::EXTENSION_ORIGIN]));
+    }
+
+    #[test]
+    fn hosts_are_known_browsers() {
+        for h in HOSTS {
+            assert!(KNOWN.iter().any(|k| k.id == h.id && k.extension));
+        }
+    }
+}

@@ -75,6 +75,9 @@ pub struct Settings {
     /// Set once Stepwise has received anything from the browser extension.
     #[serde(default)]
     extension_seen: bool,
+    /// Fill a Test Case Send to ADO opened as soon as it opens (missing means yes).
+    #[serde(default)]
+    auto_fill: Option<bool>,
 }
 
 fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
