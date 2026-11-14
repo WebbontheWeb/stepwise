@@ -173,12 +173,15 @@ console.log('todos ok');
   const { decodePayload } = require('./extension/payload.js');
   const same = html => html;
   const ext = S.parseCase('x', `---\ntitle: Café check\n---\n\n## Description\n\nTODO: why\n\n## Steps\n\n1. Click **Save** \`#xx01\`\n   Expected: A *toast* <appears>\n2. Wait \`#xx02\`\n`);
-  const clip = S.toExtensionClip(ext.title, S.flatten(p, ext), ext.description);
+  const clip = S.toExtensionClip(ext.title, S.flatten(p, ext), ext.description, { file: 'cafe-check', ado_id: 42, copied_at: '2026-11-13T10:00:00.000Z' });
   assert.deepStrictEqual(decodePayload(clip.html, same), {
-    title: 'Café check',
+    kind: 'case', title: 'Café check',
     steps: [{ action: 'Click <strong>Save</strong>', expected: 'A <em>toast</em> &lt;appears&gt;' }, { action: 'Wait', expected: '' }],
-    description: 'TODO: why', todos: 1,
+    description: 'TODO: why', todos: 1, file: 'cafe-check', ado_id: '42', copied_at: '2026-11-13T10:00:00.000Z',
   });
+  // without meta it still decodes, with empty file and ID and the time it was copied
+  const bare = decodePayload(S.toExtensionClip('T', [], '').html, same);
+  assert.deepStrictEqual([bare.file, bare.ado_id, !Number.isNaN(Date.parse(bare.copied_at))], ['', '', true]);
   assert.strictEqual(clip.text, 'Café check\n\n1. Click Save\n   Expected: A toast <appears>\n2. Wait\n\nTODO: why');
   // every HTML field goes through the sanitizer, and the title never does (it's typed as text)
   const seen = [];
@@ -269,4 +272,89 @@ console.log('todos ok');
   const hand = S.parseCase('w', `---\ntitle: W\n---\n\n## Steps\n\n1. Sign in\n2. [Use block: Login]\n3. Repeat steps 1–1 as admin\n`);
   assert.deepStrictEqual(hand.steps.map(s => s.type), ['action', 'use', 'repeat']);
   console.log('step heads ok');
+}
+
+// set-up check and receipts: Stepwise → extension → Stepwise
+{
+  const { decodePayload, encodeReceipt, encodeCheckOk } = require('./extension/payload.js');
+  const same = h => h;
+  assert.deepStrictEqual(decodePayload(S.toExtensionCheck('2026-11-13T10:00:00.000Z').html, same), { kind: 'check', copied_at: '2026-11-13T10:00:00.000Z' });
+  const wrap = o => `<div data-stepwise-case="${Buffer.from(JSON.stringify(o)).toString('base64')}"></div>`;
+  assert.strictEqual(decodePayload(wrap({ v: 1, kind: 'other', title: 'T', steps: [] }), same), null);
+  assert.deepStrictEqual((({ file, ado_id }) => ({ file, ado_id }))(decodePayload(wrap({ v: 1, title: 'T', steps: [], file: '../etc', ado_id: '12x' }), same)), { file: '', ado_id: '' });
+
+  const r = encodeReceipt({ file: 'login-works', ado_id: '1002', title: 'Login works' });
+  assert.deepStrictEqual(S.decodeReceipt(r.html), { kind: 'receipt', file: 'login-works', ado_id: '1002', title: 'Login works' });
+  assert.match(r.text, /ADO #1002/);
+  assert.deepStrictEqual(S.decodeReceipt(encodeCheckOk({ browser: 'Microsoft Edge', version: '0.2.0' }).html), { kind: 'check-ok', browser: 'Microsoft Edge', version: '0.2.0' });
+  // receipts and the two case payloads are never mistaken for each other
+  assert.strictEqual(S.decodeReceipt(S.toExtensionClip('T', [], '').html), null);
+  assert.strictEqual(S.decodeAdoClip(r.html), null);
+  assert.strictEqual(decodePayload(r.html, same), null);
+  const rwrap = o => `<div data-stepwise-receipt="${Buffer.from(JSON.stringify(o)).toString('base64')}"></div>`;
+  for (const bad of [{ v: 1, kind: 'receipt', file: 'a', ado_id: 'x' }, { v: 1, kind: 'receipt', file: '../a', ado_id: '1' }, { v: 2, kind: 'check-ok' }, { v: 1, kind: 'nope' }])
+    assert.strictEqual(S.decodeReceipt(rwrap(bad)), null);
+  console.log('receipts ok');
+}
+
+// updating a case from ADO: compare with what was sent, apply what can be written back
+{
+  const c = JSON.parse(JSON.stringify(p.cases['expense-over-limit-approval']));
+  const opts = { blocks: 'inline', repeats: 'text' };
+  const rows = S.flatten(p, c, opts);
+  const o = p.cases['expense-over-limit-approval'];
+  const fromCase = () => ({
+    title: o.title, description: o.description, preconditions: o.preconditions, state: o.state, priority: o.priority,
+    tags: [...o.tags], area: o.area, assigned: o.assigned, steps: rows.map(r => ({ action: r.action, expected: r.expected })),
+  });
+  // the same case, with the noise ADO adds (spacing, tag order and case), is the same
+  const same = fromCase();
+  same.tags = ['Approvals', 'expenses'];
+  same.steps[5] = { action: same.steps[5].action + '  ', expected: same.steps[5].expected + '\r\n' };
+  assert.strictEqual(S.compareAdoCase(p, c, same, opts).same, true);
+
+  const ado = fromCase();
+  ado.state = 'Ready';
+  ado.steps[5].expected = 'An **"Approval required"** banner appears';
+  ado.steps[0].action = 'Go to the sign-in page';
+  ado.steps.push({ action: 'Sign out', expected: 'The sign-in page shows' }, { action: 'Close the browser', expected: '' });
+  const diff = S.compareAdoCase(p, c, ado, opts);
+  assert.strictEqual(diff.same, false);
+  assert.deepStrictEqual(diff.fields.map(f => [f.key, f.before, f.after]), [['state', 'Design', 'Ready']]);
+  assert.deepStrictEqual(diff.steps.map(d => [d.index, d.change, d.part || '', d.apply, d.why || '']),
+    [[0, 'changed', 'action', false, 'block'], [5, 'changed', 'expected', true, ''], [9, 'added', '', true, ''], [10, 'added', '', true, '']]);
+  assert.deepStrictEqual([diff.steps[0].block, diff.steps[0].blockTitle], ['log-in-as-employee', 'Log in as an employee']);
+  assert.strictEqual(diff.applicable, 4);
+  assert.deepStrictEqual(S.summarizeAdoChanges(diff), ['Step 6 expected result changed', 'Steps 10–11 added', 'State: Design → Ready']);
+  S.applyAdoChanges(p, c, diff);
+  assert.strictEqual(c.state, 'Ready');
+  assert.strictEqual(c.steps.find(s => s.id === 'm8q4').expected, 'An **"Approval required"** banner appears');
+  assert.deepStrictEqual(c.steps.slice(-2).map(s => [s.type, s.action, s.expected]), [['action', 'Sign out', 'The sign-in page shows'], ['action', 'Close the browser', '']]);
+  assert.strictEqual(new Set(c.steps.map(s => s.id)).size, c.steps.length);
+  // the block itself is never touched
+  assert.strictEqual(p.blocks['log-in-as-employee'].steps[0].action, 'Go to the Expense Hub sign-in page');
+  // after applying, the case matches ADO except the block row it couldn't write back
+  assert.deepStrictEqual(S.compareAdoCase(p, c, ado, opts).steps.map(d => d.index), [0]);
+
+  // rows missing at the end remove plain steps, but not a step a repeat starts or ends at, nor a repeat
+  const c2 = JSON.parse(JSON.stringify(p.cases['expense-over-limit-approval']));
+  const short = fromCase();
+  short.steps = short.steps.slice(0, 7);
+  const d2 = S.compareAdoCase(p, c2, short, opts);
+  assert.deepStrictEqual(d2.steps.map(d => [d.index, d.change, d.apply, d.why || '']), [[7, 'removed', true, ''], [8, 'removed', false, 'repeat']]);
+  assert.deepStrictEqual(S.summarizeAdoChanges(d2), ['Step 8 removed']);
+  S.applyAdoChanges(p, c2, d2);
+  assert.deepStrictEqual(c2.steps.map(s => s.id), ['k3f9', 'p2x1', 'm8q4', 'r5d2', 't7w2']);
+  const shorter = fromCase();
+  shorter.steps = shorter.steps.slice(0, 5);
+  assert.deepStrictEqual(S.compareAdoCase(p, p.cases['expense-over-limit-approval'], shorter, opts).steps.filter(d => d.src === 'm8q4').map(d => d.why), ['referenced']);
+
+  // tags, area and the rest
+  const tags = fromCase();
+  Object.assign(tags, { tags: ['expenses'], area: 'Expense Hub\\Reports', priority: '3', title: 'Over $500 needs approval' });
+  const d3 = S.compareAdoCase(p, c2, tags, opts);
+  assert.deepStrictEqual(S.summarizeAdoChanges(d3).filter(t => !t.startsWith('Step')), ['Title changed', 'Priority: 1 → 3', 'Tags changed', 'Area path changed']);
+  S.applyAdoChanges(p, c2, d3);
+  assert.deepStrictEqual([c2.title, c2.tags, c2.area, c2.priority], ['Over $500 needs approval', ['expenses'], 'Expense Hub\\Reports', '3']);
+  console.log('update from ADO ok');
 }

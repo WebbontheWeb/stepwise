@@ -499,14 +499,21 @@
    * paste. The HTML carries the case as JSON in a data attribute (that's what the extension reads),
    * next to a readable copy; the plain text is readable too, so a paste anywhere else is harmless.
    */
-  function toExtensionClip(title, rows, description) {
+  // `meta`: the case's file name (id), its ADO ID if it has one, and when it was copied, so the
+  // extension can say which case it is, check it's pasting onto the right work item, and name the
+  // case in the receipt it gives back.
+  function toExtensionClip(title, rows, description, meta = {}) {
     const cells = [title, ...rows.flatMap(r => [r.action, r.expected]), description];
     const data = {
       v: 1,
+      kind: 'case',
       title: inlineToPlain(title),
       steps: rows.map(r => ({ action: inlineToHtml(r.action), expected: inlineToHtml(r.expected) })),
       description: description ? inlineToHtml(description) : '',
       todos: cells.filter(hasTodo).length,
+      file: meta.file || '',
+      ado_id: String(meta.ado_id || ''),
+      copied_at: meta.copied_at || new Date().toISOString(),
     };
     const html = `<div data-stepwise-case="${base64Utf8(JSON.stringify(data))}">` +
       `<p><strong>${escapeHtml(title)}</strong></p>` +
@@ -516,6 +523,38 @@
       ...rows.map((r, i) => `${i + 1}. ${inlineToPlain(r.action)}${r.expected ? `\n   Expected: ${inlineToPlain(r.expected)}` : ''}`),
       ...(description ? ['', inlineToPlain(description)] : [])].join('\n');
     return { html, text };
+  }
+
+  /** "Check the extension": a payload that makes the extension say it's working, and change nothing. */
+  function toExtensionCheck(copiedAt) {
+    const data = { v: 1, kind: 'check', copied_at: copiedAt || new Date().toISOString() };
+    return {
+      html: `<div data-stepwise-case="${base64Utf8(JSON.stringify(data))}"><p>Stepwise extension check</p></div>`,
+      text: 'Stepwise extension check: press ⌘V (Ctrl+V) on an Azure DevOps page.',
+    };
+  }
+
+  /**
+   * What the extension hands back (encodeReceipt / encodeCheckOk in extension/payload.js): the ADO
+   * ID a sent case was saved as, or the answer to "Check the extension". Null for anything else.
+   */
+  function decodeReceipt(html) {
+    const m = typeof html === 'string' && html.match(/data-stepwise-receipt="([A-Za-z0-9+/=]+)"/);
+    if (!m) return null;
+    let d;
+    try {
+      d = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]), ch => ch.charCodeAt(0))));
+    } catch {
+      return null;
+    }
+    const str = v => typeof v === 'string';
+    const line = (v, max) => (str(v) ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max) : '');
+    if (!d || d.v !== 1) return null;
+    if (d.kind === 'receipt' && str(d.ado_id) && /^\d{1,10}$/.test(d.ado_id) && str(d.file) && /^[a-z0-9][a-z0-9._-]{0,150}$/i.test(d.file)) {
+      return { kind: 'receipt', ado_id: d.ado_id, file: d.file, title: line(d.title, 255) };
+    }
+    if (d.kind === 'check-ok') return { kind: 'check-ok', browser: line(d.browser, 60), version: line(d.version, 20) };
+    return null;
   }
 
   /**
@@ -638,6 +677,115 @@
     return issues.length ? 'info' : 'ok';
   }
 
+  // ---------- updating a case from ADO ----------
+
+  // Text as ADO hands it back can differ in ways that don't matter: trailing spaces, CRLF, no-break
+  // spaces, blank lines at either end.
+  const normText = t => String(t ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
+    .split('\n').map(l => l.replace(/\s+$/, '')).join('\n').trim();
+  const sameText = (a, b) => normText(a) === normText(b);
+  const cleanTags = list => [...new Set((list || []).map(t => String(t).trim()).filter(Boolean))];
+  const tagKey = list => cleanTags(list).map(t => t.toLowerCase()).sort().join('\n');
+
+  const ADO_FIELDS = [['title', 'Title'], ['description', 'Description'], ['preconditions', 'Preconditions'], ['state', 'State'],
+    ['priority', 'Priority'], ['tags', 'Tags'], ['area', 'Area path'], ['assigned', 'Assigned to']];
+
+  /**
+   * What differs between a case here and the same Test Case pasted from ADO. `ado` holds the work
+   * item's fields with Markdown text (description and preconditions already split apart) and its
+   * steps as [{ action, expected }]. Steps are compared row by row with what Stepwise sends
+   * (`flatten` with the same options). A row from a plain step can be written back to that step;
+   * a row from a block or a repeat can't (ADO only has the written-out text), so it's reported with
+   * apply: false. ADO rows past the end are new steps; rows missing at the end remove plain steps,
+   * except one a "Repeat steps" starts or ends at.
+   */
+  function compareAdoCase(project, c, ado, opts = {}) {
+    const fields = [];
+    for (const [key, label] of ADO_FIELDS) {
+      if (ado[key] === undefined) continue;
+      if (key === 'tags') {
+        if (tagKey(c.tags) !== tagKey(ado.tags)) fields.push({ key, label, before: cleanTags(c.tags), after: cleanTags(ado.tags) });
+      } else if (!sameText(c[key], ado[key])) {
+        fields.push({ key, label, before: String(c[key] ?? ''), after: normText(ado[key]) });
+      }
+    }
+    const rows = flatten(project, c, opts);
+    const adoSteps = ado.steps || [];
+    const ends = new Set(c.steps.filter(s => s.type === 'repeat').flatMap(s => [s.from, s.to]));
+    const why = (row, removing) => {
+      const step = c.steps.find(s => s.id === row.src);
+      if (row.kind === 'action') return removing && ends.has(row.src) ? { apply: false, why: 'referenced' } : { apply: true };
+      if (row.kind === 'block') {
+        const block = step && step.type === 'use' ? step.block : '';
+        return { apply: false, why: 'block', block, blockTitle: project.blocks[block]?.title || row.block || block };
+      }
+      return { apply: false, why: row.kind === 'repeat' ? 'repeat' : 'error' };
+    };
+    const pair = r => ({ action: r.action || '', expected: r.expected || '' });
+    const steps = [];
+    for (let i = 0; i < Math.max(rows.length, adoSteps.length); i++) {
+      const row = rows[i], a = adoSteps[i];
+      if (row && a) {
+        const action = !sameText(row.action, a.action), expected = !sameText(row.expected, a.expected);
+        if (!action && !expected) continue;
+        steps.push({ index: i, change: 'changed', part: action && expected ? 'both' : action ? 'action' : 'expected',
+          before: pair(row), after: { action: normText(a.action), expected: normText(a.expected) }, src: row.src, ...why(row, false) });
+      } else if (a) {
+        steps.push({ index: i, change: 'added', after: { action: normText(a.action), expected: normText(a.expected) }, apply: true });
+      } else {
+        steps.push({ index: i, change: 'removed', before: pair(row), src: row.src, ...why(row, true) });
+      }
+    }
+    const applicable = fields.length + steps.filter(s => s.apply).length;
+    return { fields, steps, applicable, same: !fields.length && !steps.length };
+  }
+
+  /** Writes the changes compareAdoCase found (the ones it can) into the case. Returns the case. */
+  function applyAdoChanges(project, c, diff) {
+    for (const f of diff.fields) c[f.key] = Array.isArray(f.after) ? [...f.after] : f.after;
+    const byId = new Map(c.steps.map(s => [s.id, s]));
+    for (const d of diff.steps) {
+      const s = d.apply && d.change === 'changed' && byId.get(d.src);
+      if (s && s.type === 'action') Object.assign(s, { action: d.after.action, expected: d.after.expected });
+    }
+    const gone = new Set(diff.steps.filter(d => d.apply && d.change === 'removed').map(d => d.src));
+    c.steps = c.steps.filter(s => !gone.has(s.id));
+    const taken = new Set(c.steps.map(s => s.id));
+    for (const d of diff.steps) {
+      if (d.change !== 'added') continue;
+      const s = newStep('action', taken, { action: d.after.action, expected: d.after.expected });
+      taken.add(s.id);
+      c.steps.push(s);
+    }
+    return c;
+  }
+
+  /** One short phrase per change that will be applied, e.g. "Step 6 added", "State: Design → Ready". */
+  function summarizeAdoChanges(diff) {
+    const out = [];
+    const field = key => diff.fields.find(f => f.key === key);
+    if (field('title')) out.push('Title changed');
+    const part = { action: ' action', expected: ' expected result', both: '' };
+    // Runs of added or removed steps read as one phrase: "Steps 6–8 added".
+    const run = (list, verb) => {
+      for (let i = 0; i < list.length;) {
+        let j = i;
+        while (j + 1 < list.length && list[j + 1].index === list[j].index + 1) j++;
+        out.push(i === j ? `Step ${list[i].index + 1} ${verb}` : `Steps ${list[i].index + 1}–${list[j].index + 1} ${verb}`);
+        i = j + 1;
+      }
+    };
+    for (const d of diff.steps) if (d.apply && d.change === 'changed') out.push(`Step ${d.index + 1}${part[d.part]} changed`);
+    run(diff.steps.filter(d => d.apply && d.change === 'added'), 'added');
+    run(diff.steps.filter(d => d.apply && d.change === 'removed'), 'removed');
+    for (const f of diff.fields) {
+      if (f.key === 'title') continue;
+      if (f.key === 'state' || f.key === 'priority') out.push(`${f.label}: ${f.before || '(none)'} → ${f.after || '(none)'}`);
+      else out.push(`${f.label} changed`);
+    }
+    return out;
+  }
+
   // ---------- diff ----------
 
   function splitLines(text) {
@@ -683,7 +831,7 @@
     CASE_FIELDS, STATES, stepId, slugify, uniqueSlug,
     inlineToHtml, inlineToPlain, parseCase, writeCase, parseBlock, writeBlock, parseSteps, writeSteps, rangeLabel,
     createProject, blockTitleFn, resolveReferences, newStep, relatedOf, blockUsage, coverage,
-    flatten, toGridTSV, toExtensionClip, decodeAdoClip, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
+    flatten, toGridTSV, toExtensionClip, toExtensionCheck, decodeReceipt, decodeAdoClip, compareAdoCase, applyAdoChanges, summarizeAdoChanges, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Stepwise = api;
