@@ -377,6 +377,12 @@ select.field {
   .doc-head .tag.waiting::before { content: none; }
 }
 @container (max-width: 560px) { .wait-how { display: none; } }
+/* Sent over the direct connection: the page has the case (no more waiting on the browser), or it never answered. */
+.tag.waiting.ready .wait-dot { background: var(--accent); animation: none; }
+.tag.waiting.silent { flex-wrap: wrap; row-gap: 2px; }
+.tag.waiting.silent .wait-dot { animation: none; }
+.wait-acts { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
+@media (prefers-reduced-motion: reduce) { .tag.waiting .wait-dot { animation: none; } }
 a.tag.ado:hover { text-decoration: underline; }
 
 .title-input { width: 100%; border: 0; background: transparent; padding: 2px 0; font-size: var(--fs-xl); font-weight: var(--w-strong); letter-spacing: -.015em; border-radius: 4px; }
@@ -719,6 +725,27 @@ dialog:has([data-setup]) { width: min(560px, calc(100vw - 32px)); }
 .setup-check:not(:empty) { margin-top: 10px; }
 .dlg .setup-next { color: var(--ink); font-weight: var(--w-medium); }
 .dlg .setup-done { display: flex; align-items: center; gap: 8px; color: var(--accent); font-weight: var(--w-medium); }
+.dlg .setup-done .icon { flex: none; }
+.dlg .setup-wait { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: var(--fs-sm); }
+.setup-wait .wait-dot { animation: wait-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .setup-wait .wait-dot { animation: none; } }
+.setup-causes { margin: 0; padding-left: 20px; font-size: var(--fs-sm); color: var(--ink-2); }
+.setup-causes li { margin-bottom: 6px; }
+.setup-causes .btn { margin-top: 6px; }
+/* Connect Stepwise to your browser: one line per browser, its state on the right. */
+.conn-list { list-style: none; margin: 0 0 8px; padding: 0; border-radius: 8px; background: var(--sunken); }
+.conn-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 10px; font-size: var(--fs-sm); }
+.conn-row + .conn-row { border-top: 1px solid var(--line); }
+.conn-name { font-weight: var(--w-medium); color: var(--ink); }
+.conn-state { color: var(--muted); text-align: right; }
+.conn-state.ok { color: var(--accent); font-weight: var(--w-medium); }
+.conn-state.ready { color: var(--ink-2); }
+.conn-state.warn { color: var(--warn); font-weight: var(--w-medium); }
+.conn-acts { display: flex; align-items: center; gap: 14px; margin: 0 0 6px; }
+.conn-acts .link { font-size: var(--fs-sm); }
+.conn-mark.ok { color: var(--accent); }
+.conn-mark.warn { color: var(--warn); font-weight: var(--w-medium); }
+.dlg .check .check-sub { display: block; margin-top: 1px; font-size: var(--fs-xs); color: var(--muted); }
 
 /* Update a case from ADO. */
 .dlg .ado-summary { color: var(--ink); font-weight: var(--w-medium); }

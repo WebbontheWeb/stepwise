@@ -117,10 +117,17 @@
     copyFlash: null,
     // Stepwise's own settings (the app's config folder, not the test case folder). save_settings
     // writes the whole object, so it's only ever saved whole, through saveSettings.
-    settings: { assistant: null, browser: null, send_with: null, extension_seen: false },
+    // send_with: 'extension' (the direct connection, or copy and paste where there's none),
+    // 'clipboard' (the extension with copy and paste), 'cells' (copy mode) or null (ask).
+    settings: { assistant: null, browser: null, send_with: null, extension_seen: false, auto_fill: true },
     browsers: null, // [{ id, name, extension }] installed here, once asked for
-    extCheck: null, // { browser, version } from "Check the extension", this session
-    waiting: new Map(), // case id -> { until, timer }: sent with the extension, waiting for its ADO ID
+    extCheck: null, // { browser, version } from "Check the extension" with copy and paste, this session
+    waiting: new Map(), // case id -> { until, timer }: sent with copy and paste, waiting for its ADO ID
+    conn: null, // [{ id, name, installed, connected, stale, available }]: Chrome and Edge, once asked for
+    hellos: LS.get('sw.hellos', {}), // browser name -> { version, at }: the extension's last hello from there
+    tickets: S.createTicketBook(), // one-time tickets on the addresses Stepwise opens
+    sends: new Map(), // case id -> where a direct Send to ADO has got to (see startSend)
+    held: LS.get('sw.held', {}), // folder -> [{ ado_id, file, title }]: IDs saved for a folder that isn't open
   };
   const P = () => state.project;
 
@@ -174,6 +181,195 @@
   async function loadBrowsers() {
     if (!state.browsers) state.browsers = await invoke('list_browsers').catch(() => []);
     return state.browsers;
+  }
+
+  // ---------- the direct connection with the browser extension ----------
+  // Connect tells Chrome and Edge that the Stepwise extension may start Stepwise's helper, which
+  // passes each message to this window as a "bridge-request" (answered in answerBridge). Windows
+  // comes later: there, and when you choose it, the extension works with copy and paste instead.
+
+  const DIRECT_IDS = ['edge', 'chrome'];
+  const isWindows = /Win/i.test(navigator.platform);
+  async function loadConnection() {
+    const list = await invoke('connection_status').catch(() => []);
+    state.conn = Array.isArray(list) ? list : [];
+    return state.conn;
+  }
+  const directAvailable = () => !isWindows && !!state.conn && state.conn.some(b => b.available !== false);
+  const connectedBrowsers = () => (directAvailable() ? state.conn.filter(b => b.connected && b.available !== false) : []);
+  // Send to ADO and Get from ADO go over the connection unless you chose copy and paste.
+  const directActive = () => state.settings.send_with !== 'clipboard' && connectedBrowsers().length > 0;
+  // Whether ADO links open in a browser the extension can reach: the one chosen for ADO, or with the
+  // default browser, any connected one (Stepwise can't tell which the default is).
+  function browserConnected(id) {
+    if (!id) return connectedBrowsers().length > 0;
+    return connectedBrowsers().some(b => b.id === id);
+  }
+  const shortName = n => String(n || '').replace(/^(Microsoft|Google) /, '');
+  // "Edge" in "Opening in Edge…": the browser chosen for ADO, or the only connected one.
+  function sendBrowser() {
+    if (state.settings.browser) return shortName(browserName(state.settings.browser));
+    const on = connectedBrowsers();
+    return on.length === 1 ? shortName(on[0].name || BROWSER_NAMES[on[0].id]) : 'your browser';
+  }
+  const helloFor = b => state.hellos[b.name] || state.hellos[BROWSER_NAMES[b.id]] || null;
+  function ago(t) {
+    const m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return `${plural(m, 'minute')} ago`;
+    const hrs = Math.round(m / 60);
+    if (hrs < 24) return `${plural(hrs, 'hour')} ago`;
+    const days = Math.round(hrs / 24);
+    return days === 1 ? 'yesterday' : `${days} days ago`;
+  }
+  // One browser's line in the connection box and the browser menu.
+  function connState(b) {
+    if (!b.installed) return { key: 'off', text: 'Not installed' };
+    if (!b.connected) return { key: 'off', text: 'Not connected' };
+    if (b.stale) return { key: 'warn', text: 'Needs connecting again' };
+    const hi = helloFor(b);
+    if (!hi) return { key: 'ready', text: 'Ready — waiting for the extension' };
+    return { key: 'ok', text: `Connected ✓${hi.version ? ` extension ${hi.version}` : ''}, ${ago(hi.at)}` };
+  }
+  // The connection in a few words, for Settings and the top of the connection box.
+  function connSummary() {
+    if (!directAvailable()) return { ok: !!state.extCheck, text: isWindows ? 'Copy and paste with the extension' : 'Not connected' };
+    if (state.settings.send_with === 'clipboard') return { ok: false, text: 'Using copy and paste with the extension' };
+    const on = connectedBrowsers();
+    if (!on.length) return { ok: false, text: 'Not connected' };
+    const heard = on.filter(helloFor);
+    return heard.length ? { ok: true, text: `Connected ✓ ${heard.map(b => b.name).join(', ')}` } : { ok: false, text: 'Ready — waiting for the extension' };
+  }
+
+  // The app's version, for the extension's hello. The window can't read it (no app permission), so
+  // this follows package.json.
+  let appVersion = '0.2.0';
+  invoke('app_version').then(v => { if (v) appVersion = v; }, () => {});
+
+  const front = () => invoke('bring_to_front').catch(() => {});
+  // A question from the extension waits for any dialog that's open to close first.
+  async function whenNoDialog() { while ($('#dialog').open) await sleep(300); }
+  const folderKey = () => (state.mode === 'folder' ? state.root : null);
+  const folderName = () => (state.mode === 'demo' ? 'the demo' : folderLabel(state.current) || baseName(state.root));
+
+  // The case as the extension gets it: what Send to ADO sends (the same as the clipboard payload).
+  function caseForExtension(c) {
+    const rows = S.flatten(P(), c, state.exportOpts);
+    const desc = copySequence(c, rows).find(x => x.key === 'desc')?.text || '';
+    return S.extensionCase(c.title, rows, desc, { file: c.id, ado_id: String(c.ado_id || '').trim() });
+  }
+
+  async function onBridgeRequest(payload) {
+    const rid = payload && payload.rid;
+    if (rid == null) return;
+    let reply;
+    try {
+      reply = await answerBridge(payload.msg);
+    } catch (e) {
+      console.error(e);
+      reply = { ok: false, error: 'failed' };
+    }
+    invoke('bridge_reply', { rid, reply }).catch(e => console.error(e));
+  }
+
+  // Everything from the extension is untrusted: S.checkBridgeMessage checks its shape (the same
+  // rules as for a paste), and Stepwise only ever hands over the case you sent or have open.
+  function answerBridge(raw) {
+    const m = S.checkBridgeMessage(raw);
+    if (m.error) return { ok: false, error: m.error, ...(m.error === 'bad-version' ? { app_version: appVersion } : {}) };
+    const cur = openCase();
+    switch (m.type) {
+      case 'hello': {
+        if (m.browser) {
+          state.hellos[m.browser] = { version: m.version, at: Date.now() };
+          LS.set('sw.hellos', state.hellos);
+        }
+        markExtensionSeen();
+        connectionChanged();
+        return {
+          ok: true, app_version: appVersion, folder: folderName(),
+          case: cur ? { title: cur.title, file: cur.id, ado_id: String(cur.ado_id || '').trim(), steps: S.flatten(P(), cur, state.exportOpts).length } : null,
+        };
+      }
+      case 'open-case':
+        return cur ? { ok: true, case: caseForExtension(cur) } : { ok: false, error: 'no-case' };
+      case 'status': {
+        const o = Object.values(P().cases).find(x => String(x.ado_id || '').trim() === m.ado_id);
+        return { ok: true, linked: !!o, title: o ? o.title : '' };
+      }
+      case 'take-ticket': {
+        const r = state.tickets.take(m.ticket);
+        if (r.error) return { ok: false, error: r.error };
+        const t = r.ticket;
+        clearTimeout(t.timer);
+        markExtensionSeen();
+        if (t.mode === 'check') { checkPassed(m.browser); return { ok: true, mode: 'check' }; }
+        if (t.mode === 'get') {
+          const b = shortName(m.browser) || sendBrowser();
+          t.timer = setTimeout(() => {
+            if (!t.got) toast(`ADO #${t.ado_id} opened in ${b}, but Stepwise didn’t get a Test Case from it.`, null, 10000);
+          }, 30000);
+          return { ok: true, mode: 'get', ado_id: t.ado_id };
+        }
+        const c = t.folder === folderKey() ? P().cases[t.file] : null;
+        if (!c) return { ok: false, error: 'no-case' };
+        const auto = t.mode === 'new' && state.settings.auto_fill !== false;
+        pageTook(c, t, auto, m.browser);
+        return { ok: true, mode: t.mode, case: caseForExtension(c), auto };
+      }
+      case 'saved': {
+        const t = m.ticket ? state.tickets.get(m.ticket) : null;
+        const sent = t && (t.mode === 'new' || t.mode === 'update');
+        // The ticket names the case that was sent, even if the page says otherwise.
+        const r = { ado_id: m.ado_id, file: sent ? t.file : m.file, title: m.title };
+        // Without the ticket (a click on Fill, or an ID held while Stepwise was closed), the file
+        // name alone isn't enough: another folder can have a case with the same name.
+        const named = !sent && P().cases[r.file];
+        const norm = x => String(x || '').trim().replace(/\s+/g, ' ').toLowerCase();
+        if (named && norm(named.title) !== norm(r.title)) r.file = '';
+        if (sent && t.folder !== folderKey()) { hold(t.folder, r); return { ok: true, result: 'held' }; }
+        return { ok: true, result: linkSaved(r, { direct: true }) };
+      }
+      case 'ado-case': {
+        const t = m.ticket ? state.tickets.get(m.ticket) : null;
+        const fetched = !!t && t.mode === 'get' && (!t.ado_id || t.ado_id === m.case.ado_id);
+        if (fetched) { clearTimeout(t.timer); t.got = true; }
+        return { ok: true, result: takeAdoCase(m.case, { fetched }) };
+      }
+    }
+    return { ok: false, error: 'unknown-type' };
+  }
+
+  // A hello, Connect or Disconnect: the connection box and the Send menu show the new state.
+  function connectionChanged() {
+    setupView?.refresh();
+    renderTop();
+  }
+
+  // ADO IDs saved for a case in another folder wait (here and in this computer's storage) until
+  // that folder is open, then link like any other.
+  const heldKey = folder => (folder == null ? '(demo)' : folder);
+  function hold(folder, r) {
+    const key = heldKey(folder);
+    const list = (state.held[key] || []).filter(x => x.ado_id !== r.ado_id || x.file !== r.file);
+    state.held[key] = [...list, { ado_id: r.ado_id, file: r.file, title: r.title || '' }].slice(-50);
+    LS.set('sw.held', state.held);
+    const entry = state.folders.find(f => f.path === folder);
+    const where = folder == null ? 'the sample project' : `“${folderLabel(entry) || baseName(folder)}”`;
+    toast(`ADO #${r.ado_id} is for “${r.title || r.file}” in ${where}. It’ll be linked when you open that folder.`,
+      { label: 'Open it now', run: () => (folder == null ? switchToDemo() : openFolder(folder, { entry })) }, 12000);
+  }
+  function linkHeld() {
+    const key = heldKey(folderKey());
+    const list = state.held[key];
+    if (!list || !list.length) return;
+    delete state.held[key];
+    LS.set('sw.held', state.held);
+    for (const r of list) {
+      const c = P().cases[r.file];
+      if (c && String(c.ado_id || '').trim() === r.ado_id) continue;
+      linkSaved(r, { direct: true });
+    }
   }
 
   // ADO's own sites, and the host of this project's ADO address (Azure DevOps Server).
@@ -526,6 +722,7 @@
     if (opened.watch_error) problems.push(watchProblem(opened.watch_error));
     if (problems.length) toast(problems.join(' '), null, 12000);
     else if (!opts.quiet) toast(`Opened ${folderLabel(state.current)}`);
+    linkHeld();
   }
 
   function watchProblem(error) {
@@ -610,6 +807,7 @@
     selectFirst();
     renderAll();
     setSave('saved');
+    linkHeld();
   }
 
   function renderSwitcher() {
@@ -1103,10 +1301,12 @@
   function sendButton() {
     const c = openCase();
     const how = state.settings.send_with;
+    const direct = how !== 'clipboard' && directActive();
     const title = state.copyMode ? 'Leave copy mode'
       : !c ? 'Open a test case to send it to ADO'
         : how === 'cells' ? 'Copy this case into ADO cell by cell, side by side'
-          : c.ado_id ? `Update ADO #${c.ado_id}: copy the case and open it in ADO` : 'Copy this case and open a new Test Case in ADO';
+          : c.ado_id ? `Update ADO #${c.ado_id}: ${direct ? 'open it, and review the update there' : 'copy the case and open it in ADO'}`
+            : direct ? 'Open a new Test Case in ADO and fill it in' : 'Copy this case and open a new Test Case in ADO';
     return h('div', { class: 'split', role: 'group', 'aria-label': 'Send to ADO' },
       h('button', {
         class: 'btn ghost split-main', type: 'button', title, 'aria-disabled': c || state.copyMode ? null : 'true',
@@ -1136,17 +1336,32 @@
   }
   const menuSep = () => h('div', { class: 'menu-sep', role: 'separator' });
 
+  // How a browser works with Stepwise, for the browser menu.
+  function browserSub(id) {
+    if (!id) return 'Whatever your system opens links in';
+    const b = (state.browsers || []).find(x => x.id === id);
+    if (DIRECT_IDS.includes(id) && directAvailable()) {
+      const entry = state.conn.find(x => x.id === id);
+      if (entry) {
+        const st = connState(entry);
+        return st.key === 'ok' ? `Connected ✓ · ${ago(helloFor(entry).at)}` : st.text;
+      }
+    }
+    if (!b) return 'Not found on this computer';
+    return b.extension ? (DIRECT_IDS.includes(id) ? 'Works with the extension' : 'Extension with copy and paste') : 'Cell by cell only';
+  }
+
   function renderSendMenu(view) {
     const menu = $('#sendmenu');
     const c = openCase();
     const how = state.settings.send_with;
+    const direct = directActive();
     const needCase = c ? null : 'Open a test case first';
     if (view === 'browser') {
       const list = state.browsers || [];
       const pick = id => menuItem({
-        label: id ? browserName(id) : 'Default browser', checked: (state.settings.browser || null) === id,
-        sub: id ? (list.find(b => b.id === id)?.extension ? 'Works with the extension' : 'Cell by cell only') : 'Whatever your system opens links in',
-        run() { saveSettings({ browser: id }); toast(`ADO links open in ${id ? browserName(id) : 'your default browser'}.`); },
+        label: id ? browserName(id) : 'Default browser', checked: (state.settings.browser || null) === id, sub: browserSub(id),
+        run() { saveSettings({ browser: id }); renderTop(); toast(`ADO links open in ${id ? browserName(id) : 'your default browser'}.`); },
       });
       menu.replaceChildren(...[
         menuItem({ label: 'Back', ic: 'chevleft', keepOpen: true, run: () => { renderSendMenu(); menu.querySelector('.menu-item:last-of-type')?.focus(); } }),
@@ -1156,25 +1371,36 @@
       ].filter(Boolean));
       return;
     }
-    menu.replaceChildren(
-      menuItem({ label: 'Send with the browser extension', sub: needCase || (how === 'extension' ? 'The Send to ADO button does this' : 'Copies the case and opens it in ADO'), disabled: !c, run: () => sendToAdo(c, 'extension') }),
+    const adoId = c && String(c.ado_id || '').trim();
+    // The browser line says at a glance whether Send to ADO will reach the extension.
+    const viaClipboard = how === 'clipboard' || !directAvailable();
+    const browserLine = ['Browser: ', browserName(state.settings.browser),
+      viaClipboard ? null : browserConnected(state.settings.browser)
+        ? h('span', { class: 'conn-mark ok' }, ' ✓') : h('span', { class: 'conn-mark warn' }, ' · not connected')];
+    menu.replaceChildren(...[
+      menuItem({
+        label: 'Send with the browser extension', disabled: !c, run: () => sendToAdo(c, 'extension'),
+        sub: needCase || (how === 'extension' || how === 'clipboard' ? 'The Send to ADO button does this' : direct ? 'Opens ADO and fills in the Test Case' : 'Copies the case and opens it in ADO'),
+      }),
       menuItem({ label: 'Send cell by cell (no extension)', sub: needCase || (how === 'cells' ? 'The Send to ADO button does this' : 'You paste each cell yourself'), disabled: !c, run: () => sendToAdo(c, 'cells') }),
-      menuItem({ label: 'Copy for the extension without opening ADO', sub: needCase || 'For when ADO is already open', disabled: !c, run: () => sendToAdo(c, 'extension', { open: false }) }),
+      direct ? null : menuItem({ label: 'Copy for the extension without opening ADO', sub: needCase || 'For when ADO is already open', disabled: !c, run: () => sendToAdo(c, 'extension', { open: false }) }),
       menuSep(),
-      menuItem({ label: 'Get a case from ADO…', kbd: PASTE, run: pasteFromAdoDialog }),
+      menuItem({ label: 'Get a case from ADO…', kbd: direct ? null : PASTE, run: getFromAdoDialog }),
+      adoId ? menuItem({ label: `Get changes from ADO #${adoId}`, sub: direct ? 'Opens it, and shows what changed there' : 'Paste it here after Copy for Stepwise in ADO', run: () => getFromAdo(adoId) }) : null,
       menuItem({ label: 'Export CSV…', sub: 'For Test Plans’ CSV import', run: exportDialog }),
       menuSep(),
-      menuItem({ label: 'Set up the browser extension…', run: setupDialog }),
+      menuItem({ label: 'Browser connection…', sub: connSummary().text, run: setupDialog }),
       menuItem({
-        label: `Open ADO in: ${browserName(state.settings.browser)}`, end: 'chevron', keepOpen: true,
-        async run() { await loadBrowsers(); renderSendMenu('browser'); menu.querySelector('.menu-item[aria-checked="true"]')?.focus(); },
-      }));
+        label: browserLine, sub: viaClipboard && how !== 'cells' ? 'With copy and paste' : null, end: 'chevron', keepOpen: true,
+        async run() { await Promise.all([loadBrowsers(), loadConnection()]); renderSendMenu('browser'); menu.querySelector('.menu-item[aria-checked="true"]')?.focus(); },
+      }),
+    ].filter(Boolean));
   }
 
   function renderAddMenu() {
     $('#addmenu').replaceChildren(
       menuItem({ label: 'New test case', ic: 'plus', run: newCaseDialog }),
-      menuItem({ label: 'Paste a case from ADO', ic: 'copy', kbd: PASTE, run: pasteFromAdoDialog }));
+      menuItem({ label: 'Get a case from ADO…', ic: 'download', kbd: directActive() ? null : PASTE, run: getFromAdoDialog }));
   }
 
   // The Send menu and the sidebar's + menu are popovers like the folder menu, with a class instead
@@ -1625,8 +1851,11 @@
       renderSteps(c));
   }
 
-  // Where the case stands in ADO: not there yet, sent and waiting for the ID ADO gives it, or linked.
+  // Where the case stands in ADO: not there yet, on its way through the browser, sent and waiting
+  // for the ID ADO gives it (copy and paste), or linked.
   function adoStatus(c, details) {
+    const send = sendOf(c);
+    if (send) return sendStatus(c, send);
     const waiting = isWaiting(c); // also ends the wait once the case has an ID
     if (c.ado_id) {
       const url = adoUrl(c.ado_id);
@@ -1673,6 +1902,78 @@
     clearTimeout(w.timer);
     state.waiting.delete(c.id);
     if (!quiet) refreshAdoStatus(c);
+  }
+
+  // A Send to ADO over the direct connection, from opening the page to the ID coming back.
+  // phase: 'opening' (waiting for the page to take its ticket), 'filling' → 'filled' (a new Test
+  // Case), 'manual' (the page waits for Fill from Stepwise), 'review' (an update), or 'silent' (the
+  // page never asked). Like the copy-and-paste wait, ✕ forgets it and it forgets itself after 30
+  // minutes. Kept in memory only.
+  const ANSWER_MS = 12000;
+  function sendOf(c) {
+    const s = state.sends.get(c.id);
+    if (!s) return null;
+    if (s.until <= Date.now()) { endSend(c, true); return null; }
+    return s;
+  }
+  function startSend(c, ticket, browser) {
+    endSend(c, true);
+    stopWaiting(c, true);
+    const s = { ticket, browser, phase: 'opening', update: !!String(c.ado_id || '').trim(), until: Date.now() + WAIT_MS };
+    s.timer = setTimeout(() => endSend(c), WAIT_MS);
+    s.answerTimer = setTimeout(() => { if (s.phase === 'opening') setPhase(c, 'silent'); }, ANSWER_MS);
+    state.sends.set(c.id, s);
+    refreshAdoStatus(c);
+  }
+  function setPhase(c, phase, patch) {
+    const s = state.sends.get(c.id);
+    if (!s) return;
+    Object.assign(s, patch, { phase });
+    clearTimeout(s.answerTimer);
+    clearTimeout(s.fillTimer);
+    refreshAdoStatus(c);
+  }
+  function endSend(c, quiet) {
+    const s = state.sends.get(c.id);
+    if (!s) return;
+    for (const t of [s.timer, s.answerTimer, s.fillTimer]) clearTimeout(t);
+    state.sends.delete(c.id);
+    if (!quiet) refreshAdoStatus(c);
+  }
+  // The page took its ticket (the extension has the case): it fills now, waits for a click, or
+  // shows the update's review. Stepwise doesn't hear when filling ends, so "Filled" follows after
+  // about as long as it takes.
+  function pageTook(c, t, auto, browser) {
+    const s = state.sends.get(c.id);
+    if (!s || s.ticket !== t.id) return;
+    const patch = browser ? { browser: shortName(browser) } : {};
+    if (t.mode === 'update') return setPhase(c, 'review', patch);
+    if (!auto) return setPhase(c, 'manual', patch);
+    setPhase(c, 'filling', patch);
+    const rows = S.flatten(P(), c, state.exportOpts).length;
+    s.fillTimer = setTimeout(() => setPhase(c, 'filled'), Math.min(15000, 2000 + rows * 400));
+  }
+  function sendStatus(c, s) {
+    const id = String(c.ado_id || '').trim();
+    const b = s.browser;
+    const text = {
+      opening: s.update ? `Opening ADO #${id} in ${b}…` : `Opening in ${b}…`,
+      filling: `Filling in ${b}…`,
+      filled: `Sent to ${b} — check it and save there`,
+      manual: `Open in ${b} — click Fill from Stepwise there`,
+      review: `ADO #${id} is open in ${b} — update it there`,
+      silent: `Opened in ${b}, but the extension didn’t answer.`,
+    }[s.phase];
+    const silent = s.phase === 'silent';
+    const act = (label, run) => h('button', { class: 'link', type: 'button', onclick: run }, label);
+    return h('span', { class: `tag waiting${silent ? ' silent' : ''}${s.phase === 'filled' || s.phase === 'review' ? ' ready' : ''}`, id: 'ado-status', role: 'status' },
+      h('span', { class: 'wait-dot', 'aria-hidden': 'true' }),
+      h('b', {}, text),
+      silent ? h('span', { class: 'wait-acts' },
+        act('Try again', () => sendToAdo(c, 'extension', { again: true })),
+        act('Copy it instead', () => { endSend(c); sendToAdo(c, 'clipboard', { open: false }); }),
+        act('Check the connection', setupDialog)) : null,
+      h('button', { class: 'icon-btn wait-x', type: 'button', title: 'Forget this send', 'aria-label': 'Forget this send', onclick: () => endSend(c) }, icon('x')));
   }
 
   // Opening a block from a case remembers where you were, for the block page's Back link.
@@ -2313,11 +2614,14 @@
   // exports update it. One already here (same ADO ID) is updated from it, after you've seen what
   // changes. A case with the same title and no ADO ID is probably where it came from (sent with the
   // extension, then saved in ADO), so linking it is offered first.
-  async function importAdoCase(d) {
+  // `show: false` (sent from the browser without Stepwise asking for it) adds the case without
+  // opening it, so what you're working on here stays in front of you.
+  const normTitle = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const titleSource = title => Object.values(P().cases).find(o => !String(o.ado_id || '').trim() && normTitle(o.title) === normTitle(title));
+  async function importAdoCase(d, { show = true } = {}) {
     const existing = Object.values(P().cases).find(o => String(o.ado_id) === d.ado_id);
     if (existing) return updateFromAdo(existing, adoToMarkdown(d));
-    const norm = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
-    const source = Object.values(P().cases).find(o => !String(o.ado_id || '').trim() && norm(o.title) === norm(d.title));
+    const source = titleSource(d.title);
     if (source) {
       const r = await ask({
         title: 'Link to the case it came from?',
@@ -2349,9 +2653,34 @@
     if (!c.steps.length) c.steps = [S.newStep('action', taken)];
     P().cases[id] = c;
     touch(c);
-    select({ kind: 'case', id });
     const n = d.steps.length;
-    toast(`Added ADO ${d.ado_id} with ${plural(n, 'step')}.`);
+    if (show) {
+      select({ kind: 'case', id });
+      return toast(`Added ADO ${d.ado_id} with ${plural(n, 'step')}.`);
+    }
+    renderSide();
+    toast(`Added ADO #${d.ado_id} with ${plural(n, 'step')}.`, { label: 'Show', run: () => select({ kind: 'case', id }) }, 9000);
+  }
+
+  // A Test Case the extension sent over the direct connection: what happens to it, said at once
+  // (the reply can't wait for you), then done. `fetched`: Stepwise asked for it (Get from ADO), so
+  // Stepwise comes to the front with it; otherwise only a question or a review brings it forward.
+  function takeAdoCase(d, { fetched } = {}) {
+    const existing = Object.values(P().cases).find(o => String(o.ado_id || '').trim() === d.ado_id);
+    if (existing && S.compareAdoCase(P(), existing, adoToMarkdown(d), state.exportOpts).same) {
+      if (fetched) { select({ kind: 'case', id: existing.id }); front(); }
+      toast(`Already matches ADO #${d.ado_id}.`, currentItem() === existing ? null : { label: 'Show', run: () => select({ kind: 'case', id: existing.id }) });
+      return 'same';
+    }
+    const result = existing ? 'review' : titleSource(d.title) ? 'asked' : 'added';
+    if (result === 'added') {
+      importAdoCase(d, { show: !!fetched });
+      if (fetched) front();
+      return result;
+    }
+    front();
+    whenNoDialog().then(() => importAdoCase(d));
+    return result;
   }
 
   // A case pasted from ADO that's already here: compare it with what Stepwise sends and offer to
@@ -2407,45 +2736,120 @@
     }, 10000);
   }
 
-  // The extension's receipt after a case sent from here was saved in ADO: link the case it names.
-  async function onReceipt(r) {
+  // A case sent from here was saved in ADO: link the case it names. Said at once, as a result for
+  // the extension: 'linked', 'already', 'asked' (a question is showing here) or 'not-found'.
+  // `direct`: the ID came over the direct connection while you're likely still in the browser, so
+  // what's open here stays open and Stepwise only comes forward for a question.
+  function linkSaved(r, { direct } = {}) {
     const id = r.ado_id;
     const c = P().cases[r.file];
     const holder = Object.values(P().cases).find(o => o !== c && String(o.ado_id || '').trim() === id);
     const name = o => o.title || o.id;
+    const showIt = o => (currentItem() === o ? null : { label: 'Show', run: () => select({ kind: 'case', id: o.id }) });
     const link = o => {
       o.ado_id = id;
       touch(o);
       stopWaiting(o, true);
-      select({ kind: 'case', id: o.id });
-      toast(`Linked “${name(o)}” to ADO #${id}.`);
+      endSend(o, true);
+      if (!direct) {
+        select({ kind: 'case', id: o.id });
+        return toast(`Linked “${name(o)}” to ADO #${id}.`);
+      }
+      if (currentItem() === o) {
+        const input = $('#main [data-key="ado_id"]');
+        if (input) input.value = id;
+      }
+      refreshAdoStatus(o);
+      renderSide();
+      toast(currentItem() === o ? `Linked to ADO #${id}.` : `Linked “${name(o)}” to ADO #${id}.`, showIt(o));
     };
+    const later = run => { if (direct) front(); whenNoDialog().then(run); return 'asked'; };
     if (c && String(c.ado_id || '').trim() === id) {
-      if (currentItem() !== c) select({ kind: 'case', id: c.id });
-      return toast(`Already linked to ADO #${id}.`);
+      const updated = direct && state.sends.get(c.id)?.update;
+      endSend(c, true);
+      refreshAdoStatus(c);
+      if (!direct && currentItem() !== c) select({ kind: 'case', id: c.id });
+      toast(updated ? `ADO #${id} updated.` : `Already linked to ADO #${id}.`, direct ? showIt(c) : null);
+      return 'already';
     }
-    if (holder) return toast(`ADO #${id} is already linked to “${name(holder)}”.`, { label: 'Open it', run: () => select({ kind: 'case', id: holder.id }) });
+    if (holder) {
+      toast(`ADO #${id} is already linked to “${name(holder)}”.`, { label: 'Open it', run: () => select({ kind: 'case', id: holder.id }) }, 9000);
+      if (direct) front();
+      return 'asked';
+    }
     if (c && String(c.ado_id || '').trim()) {
       const was = String(c.ado_id).trim();
-      const a = await ask({
-        title: `“${name(c)}” is linked to ADO #${was}. Link it to #${id} instead?`,
-        body: `The extension says this case was just saved in ADO as #${id}. Linking it to #${id} means Send to ADO updates that work item from now on.`,
-        buttons: [{ label: `Keep #${was}`, value: null }, { label: `Link to #${id}`, value: 'link', primary: true }],
+      return later(async () => {
+        const a = await ask({
+          title: `“${name(c)}” is linked to ADO #${was}. Link it to #${id} instead?`,
+          body: `The extension says this case was just saved in ADO as #${id}. Linking it to #${id} means Send to ADO updates that work item from now on.`,
+          buttons: [{ label: `Keep #${was}`, value: null }, { label: `Link to #${id}`, value: 'link', primary: true }],
+        });
+        if (a === 'link') link(c);
       });
-      if (a === 'link') link(c);
-      return;
     }
-    if (c) return link(c);
+    if (c) { link(c); return 'linked'; }
     // The case it names is gone or was renamed: try its title, as for a pasted ADO case.
-    const norm = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
-    const source = r.title && Object.values(P().cases).find(o => !String(o.ado_id || '').trim() && norm(o.title) === norm(r.title));
-    if (!source) return toast(`Couldn’t find “${r.title || r.file}” here, so ADO #${id} wasn’t linked to anything. Type the ID into its case’s details.`, null, 8000);
-    const a = await ask({
-      title: 'Link to the case it came from?',
-      body: `“${source.title}” is here without an ADO ID. Linking gives it ID ${id}, so Send to ADO updates that work item from now on. Its steps here aren’t changed.`,
-      buttons: [{ label: 'Cancel' }, { label: `Link to ADO ${id}`, value: 'link', primary: true }],
+    const source = r.title && titleSource(r.title);
+    if (!source) {
+      if (direct) {
+        toast(`The case saved as ADO #${id} isn’t in Stepwise any more.`, { label: 'Get it from ADO', run: () => getFromAdo(id) }, 12000);
+      } else {
+        toast(`Couldn’t find “${r.title || r.file}” here, so ADO #${id} wasn’t linked to anything. Type the ID into its case’s details.`, null, 8000);
+      }
+      return 'not-found';
+    }
+    return later(async () => {
+      const a = await ask({
+        title: 'Link to the case it came from?',
+        body: `“${source.title}” is here without an ADO ID. Linking gives it ID ${id}, so Send to ADO updates that work item from now on. Its steps here aren’t changed.`,
+        buttons: [{ label: 'Cancel' }, { label: `Link to ADO ${id}`, value: 'link', primary: true }],
+      });
+      if (a === 'link') link(source);
     });
-    if (a === 'link') link(source);
+  }
+  // The receipt the extension put on the clipboard (copy and paste).
+  const onReceipt = r => linkSaved(r);
+
+  // Get a case from ADO by its ID or link: Stepwise opens the work item with a ticket, and the
+  // extension there reads it and sends it back (answerBridge, 'ado-case'). With copy and paste,
+  // the paste box instead.
+  async function getFromAdoDialog() {
+    if (!state.conn) await loadConnection();
+    if (!directActive()) return pasteFromAdoDialog();
+    const error = h('p', { class: 'field-error', role: 'alert' });
+    let id = null;
+    const r = await ask({
+      title: 'Get a case from ADO',
+      body: `Type a Test Case’s ID, or paste a link to it. Stepwise opens it in ${sendBrowser()}, and the extension sends it here. Nothing in ADO is changed.`,
+      input: { placeholder: 'e.g. 1001, or a link to the work item' },
+      extra: [error],
+      buttons: [{ label: 'Cancel' }, { label: 'Get', value: 'ok', primary: true }],
+      validate(v) {
+        id = S.workItemId(v);
+        error.textContent = id ? '' : v.trim() ? 'That isn’t a work item ID or a link to one.' : 'Type the ID, or paste the link.';
+        return !!id;
+      },
+    });
+    if (r) getFromAdo(id);
+  }
+
+  // Also Get changes from ADO #N, for a linked case: what comes back goes through the same review.
+  async function getFromAdo(id) {
+    if (!state.conn) await loadConnection();
+    if (!directActive()) return pasteFromAdoDialog();
+    let base = safeBaseUrl(P().settings.adoBaseUrl);
+    if (!base) base = await askAdoBase();
+    if (!base) return toast('Add your ADO project address first, so Stepwise knows where to open it.', { label: 'Browser connection…', run: setupDialog }, 8000);
+    const ticket = state.tickets.make({ mode: 'get', ado_id: id, folder: folderKey() });
+    const note = await openWeb(`${adoUrl(id)}#stepwise=${ticket}`, true);
+    if (note == null) { state.tickets.drop(ticket); return; }
+    const b = note ? 'your browser' : sendBrowser();
+    toast(`${note ? note + ' ' : ''}Opening ADO #${id} in ${b}…`, null, 6000);
+    const t = state.tickets.get(ticket);
+    t.timer = setTimeout(() => {
+      if (!t.used) toast(`Opened ADO #${id} in ${b}, but the extension didn’t answer.`, { label: 'Check the connection', run: setupDialog }, 12000);
+    }, ANSWER_MS);
   }
 
   // For when ⌘V with nothing focused doesn't reach the window: a box to paste into.
@@ -2994,22 +3398,43 @@
   }
 
   // ---------- Send to ADO ----------
-  // With the browser extension: Stepwise copies the case and opens the page to paste it on (the
-  // linked work item, or a new Test Case with its fields filled in from the address); ⌘V there fills
-  // in the rest. Cell by cell: copy mode. Stepwise can't see the browser, so it asks once which.
+  // With the browser extension, connected: Stepwise opens the page (the linked work item, or a new
+  // Test Case with its fields filled in from the address) with a one-time ticket on the address;
+  // the extension there takes the ticket, gets the case and fills it in, and the ADO ID comes back
+  // by itself after Save. With copy and paste (not connected, Windows, or chosen): Stepwise copies
+  // the case and ⌘V on the page fills it in. Cell by cell: copy mode. Stepwise can't see the
+  // browser, so it asks once which.
 
-  async function sendToAdo(c, how, { open = true } = {}) {
+  async function sendToAdo(c, how, { open = true, again = false } = {}) {
     if (!c || c.kind !== 'case') return toast('Open a test case first.');
     if (!how) {
       how = state.settings.send_with;
       if (!how) {
         how = await chooseSendWith();
         if (!how) return;
-        // The first time with the extension, make sure it's installed and working, then send.
+        // The first time with the extension, make sure it's connected and working, then send.
         if (how === 'extension' && !state.settings.extension_seen) await setupDialog();
       }
     }
     if (how === 'cells') return setCopyMode(true);
+    if (!state.conn) await loadConnection();
+    const direct = how === 'extension' && open && directActive();
+    // Sent already and not saved yet: the page is open in the browser, so say so first.
+    const sent = direct && !again && sendOf(c);
+    if (sent && sent.phase !== 'silent') {
+      const name = `“${c.title || 'Untitled test case'}”`;
+      const where = {
+        opening: `${name} is already opening in ${sent.browser}.`,
+        review: `ADO #${String(c.ado_id || '').trim()} is already open in a tab in ${sent.browser} — update it there.`,
+        manual: `${name} is already open in a tab in ${sent.browser} — click Fill from Stepwise there.`,
+      }[sent.phase] || `${name} is already filled in a tab in ${sent.browser} — save it there.`;
+      const r = await ask({
+        title: where,
+        body: 'Sending again opens another tab with a fresh copy of the case.',
+        buttons: [{ label: 'Cancel' }, { label: 'Send again anyway', value: 'again', primary: true }],
+      });
+      if (!r) return;
+    }
 
     const rows = S.flatten(P(), c, state.exportOpts);
     const seq = copySequence(c, rows);
@@ -3024,13 +3449,24 @@
       if (!r) return;
     }
     let base = safeBaseUrl(P().settings.adoBaseUrl);
-    if (open && !base && !state.askedAdoBase) {
+    if (open && !base && (direct || !state.askedAdoBase)) {
       state.askedAdoBase = true;
       base = await askAdoBase();
     }
     const id = String(c.ado_id || '').trim();
+    if (direct) {
+      if (!base) return toast('Add your ADO project address first, so Stepwise knows where to open the Test Case.', { label: 'Browser connection…', run: setupDialog }, 8000);
+      const ticket = state.tickets.make({ mode: id ? 'update' : 'new', file: c.id, ado_id: id, folder: folderKey() });
+      const note = await openWeb(`${id ? adoUrl(id) : newTestCaseUrl(base, c)}#stepwise=${ticket}`, true);
+      if (note == null) { state.tickets.drop(ticket); return; }
+      startSend(c, ticket, note ? 'your browser' : sendBrowser());
+      if (note) toast(note, null, 6000);
+      return;
+    }
+    // Copy and paste.
     const { html, text } = S.toExtensionClip(c.title, rows, seq.find(s => s.key === 'desc')?.text || '', { file: c.id, ado_id: id });
     if (!(await copyText(text, html))) return;
+    endSend(c, true);
     if (!id) startWaiting(c);
     const help = { label: 'Nothing happened?', run: setupDialog };
     const where = id ? `test case #${id}` : 'the new Test Case';
@@ -3124,24 +3560,27 @@
     return el;
   }
 
-  // Set up the browser extension: install it, the project's ADO address, which browser ADO opens
-  // in, and a round trip that shows it works. While this is open, a paste of the extension's answer
-  // lands here (see the paste handler), through setupView.
+  // Connect Stepwise to your browser: the project's ADO address, Connect for Chrome and Edge, which
+  // browser ADO opens in, a check that the extension answers, and where to get the extension. With
+  // copy and paste (Windows for now, or chosen) the check is the clipboard round trip instead, and
+  // its answer pasted here lands through setupView.checked (see the paste handler).
   let setupView = null;
   const extensionStatus = () => {
     const r = state.extCheck;
     if (r) return `Connected ✓ — ${r.browser || 'your browser'}${r.version ? `, extension ${r.version}` : ''}`;
     return state.settings.extension_seen ? 'Connected' : 'Not checked yet';
   };
+  const CHECK_MS = 15000;
   async function setupDialog() {
-    const browsers = await loadBrowsers();
+    const [browsers] = await Promise.all([loadBrowsers(), loadConnection()]);
     const extFolder = await invoke('extension_folder').catch(() => null);
+    const viaClipboard = () => state.settings.send_with === 'clipboard' || !directAvailable();
     const status = h('p', { class: 'setup-status', role: 'status' });
     const showStatus = () => {
-      status.classList.toggle('ok', !!state.extCheck || state.settings.extension_seen);
-      status.replaceChildren(h('span', { class: 'wait-dot', 'aria-hidden': 'true' }), extensionStatus());
+      const sum = viaClipboard() ? { ok: !!state.extCheck || state.settings.extension_seen, text: directAvailable() ? `Copy and paste · ${extensionStatus()}` : extensionStatus() } : connSummary();
+      status.classList.toggle('ok', sum.ok);
+      status.replaceChildren(h('span', { class: 'wait-dot', 'aria-hidden': 'true' }), sum.text);
     };
-    showStatus();
     const addr = h('input', { class: 'field', value: P().settings.adoBaseUrl || '', placeholder: ADO_PLACEHOLDER, 'aria-label': 'ADO project address' });
     const addrError = h('p', { class: 'field-error', role: 'alert' });
     const commitAddr = () => {
@@ -3153,20 +3592,123 @@
     addr.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commitAddr(); } });
     const browser = browserSelect(browsers);
     browser.addEventListener('change', () => { saveSettings({ browser: browser.value || null }); renderTop(); });
-    const result = h('div', { class: 'setup-check' });
-    const checkError = h('p', { class: 'field-error', role: 'alert' });
 
-    async function check() {
+    // Your browsers: Chrome and Edge, each with where its connection stands; one Connect for both.
+    const conn = h('div', { class: 'conn' });
+    const connError = h('p', { class: 'field-error', role: 'alert' });
+    const result = h('div', { class: 'setup-check', 'aria-live': 'polite' });
+    const checkError = h('p', { class: 'field-error', role: 'alert' });
+    const checkHelp = h('p', {});
+    let checking = null; // { ticket, timer } while the direct check waits for its answer
+
+    const useClipboard = async () => {
+      await saveSettings({ send_with: 'clipboard' });
+      LS.set('sw.clipboardSeen', true);
+      result.replaceChildren(h('p', { class: 'setup-done' }, icon('check'), `Send to ADO now copies the case. Press ${PASTE} on the ADO page and the extension fills it in.`));
+      refresh();
+      renderTop();
+    };
+    const useDirect = async () => {
+      await saveSettings({ send_with: 'extension' });
+      result.replaceChildren();
+      refresh();
+      renderTop();
+    };
+    async function connect(cmd) {
+      connError.textContent = '';
       checkError.textContent = '';
-      const base = commitAddr();
-      if (!base) {
-        checkError.textContent = 'Add your ADO project address first, so Stepwise knows which page to open.';
-        addr.focus();
+      try {
+        const list = await invoke(cmd);
+        if (Array.isArray(list)) state.conn = list;
+      } catch (e) {
+        connError.textContent = `${cmd === 'connect_browsers' ? 'Couldn’t connect' : 'Couldn’t disconnect'}: ${e}`;
+      }
+      connectionChanged();
+    }
+
+    function renderConn() {
+      if (!directAvailable()) {
+        conn.replaceChildren(
+          h('p', {}, isWindows ? 'On Windows the direct connection comes in a later version of Stepwise. Until then Send to ADO copies the case, and you press Ctrl+V on the ADO page for the extension to fill it in.'
+            : 'Stepwise can’t connect to browsers in this version.'),
+          state.settings.send_with === 'clipboard' ? h('p', { class: 'help' }, 'Send to ADO uses copy and paste with the extension.')
+            : h('button', { class: 'btn small', type: 'button', onclick: useClipboard }, 'Use copy and paste with the extension'));
         return;
       }
+      const rows = DIRECT_IDS.map(id => state.conn.find(b => b.id === id)).filter(Boolean);
+      const needs = rows.some(b => b.installed && (!b.connected || b.stale));
+      const any = rows.some(b => b.connected);
+      conn.replaceChildren(...[
+        h('ul', { class: 'conn-list' }, rows.map(b => {
+          const st = connState(b);
+          return h('li', { class: 'conn-row' }, h('span', { class: 'conn-name' }, b.name || BROWSER_NAMES[b.id]), h('span', { class: `conn-state ${st.key}` }, st.text));
+        })),
+        rows.some(b => b.installed) ? h('div', { class: 'conn-acts' },
+          needs ? h('button', { class: 'btn small', type: 'button', onclick: () => connect('connect_browsers') }, 'Connect') : null,
+          any ? h('button', { class: 'link', type: 'button', onclick: () => connect('disconnect_browsers') }, 'Disconnect') : null)
+          : h('p', { class: 'help' }, 'Stepwise didn’t find Chrome or Edge on this computer. Other browsers work with copy and paste, or cell by cell.'),
+        connError,
+        h('p', { class: 'help' }, 'Lets the Stepwise extension in these browsers reach Stepwise on this computer. Nothing is installed in the browser and no admin password is needed. Other browsers work with copy and paste.'),
+        state.settings.send_with === 'clipboard' ? h('p', { class: 'help' }, 'Send to ADO uses copy and paste with the extension now. ',
+          h('button', { class: 'link', type: 'button', onclick: useDirect }, 'Use the direct connection')) : null,
+      ].filter(Boolean));
+    }
+
+    function refresh() {
+      showStatus();
+      renderConn();
+      checkHelp.textContent = viaClipboard()
+        ? 'Stepwise copies a test message and opens your ADO project. Nothing in ADO is changed.'
+        : 'Stepwise opens your ADO project, and the extension there answers here. Nothing in ADO is changed.';
+    }
+
+    const base = () => {
+      checkError.textContent = '';
+      const ok = commitAddr();
+      if (!ok) {
+        checkError.textContent = 'Add your ADO project address first, so Stepwise knows which page to open.';
+        addr.focus();
+      }
+      return ok;
+    };
+
+    async function checkDirect() {
+      const url = base();
+      if (!url) return;
+      if (!connectedBrowsers().length) { checkError.textContent = 'Click Connect first, so the extension can reach Stepwise.'; return; }
+      if (checking) { clearTimeout(checking.timer); state.tickets.drop(checking.ticket); }
+      const ticket = state.tickets.make({ mode: 'check', folder: folderKey() });
+      const note = await openWeb(`${url}#stepwise=${ticket}`, true);
+      if (note == null) { state.tickets.drop(ticket); return; }
+      const b = note ? 'your default browser' : sendBrowser();
+      checking = { ticket, timer: setTimeout(() => silent(b), CHECK_MS) };
+      result.replaceChildren(...[
+        note ? h('p', { class: 'help' }, note) : null,
+        h('p', { class: 'setup-wait' }, h('span', { class: 'wait-dot', 'aria-hidden': 'true' }), `Opened your ADO project in ${b}. Waiting for the extension…`),
+      ].filter(Boolean));
+    }
+
+    // No answer in 15 seconds: the likely reasons, most likely first.
+    function silent(b) {
+      checking = null;
+      LS.set('sw.clipboardSeen', true);
+      const name = b === 'your browser' || b === 'your default browser' ? 'that browser' : b;
+      result.replaceChildren(
+        h('p', { class: 'setup-next' }, 'The extension didn’t answer. Most likely:'),
+        h('ol', { class: 'setup-causes' },
+          h('li', {}, `The extension isn’t installed in ${name}. Install it (below), then check again.`),
+          h('li', {}, 'ADO opened in another browser, or another profile of it. Choose the browser under Open ADO in.'),
+          h('li', {}, 'Your organisation doesn’t allow extensions to talk to apps on this computer.',
+            h('div', {}, h('button', { class: 'btn small', type: 'button', onclick: useClipboard }, 'Use copy and paste with the extension instead')))));
+    }
+
+    // Copy and paste: the extension's answer comes back on the clipboard.
+    async function checkClipboard() {
+      const url = base();
+      if (!url) return;
       const { html, text } = S.toExtensionCheck();
       if (!(await copyText(text, html))) return;
-      const note = await openWeb(base, true);
+      const note = await openWeb(url, true);
       if (note == null) return;
       const box = h('textarea', { class: 'field', rows: 2, 'data-ado-paste': 'check', placeholder: `Press ${PASTE} here`, 'aria-label': 'Paste the extension’s answer here' });
       const boxNote = h('p', { class: 'help', role: 'status' });
@@ -3187,34 +3729,59 @@
 
     const step = (n, title, ...body) => h('li', { class: 'setup-step' }, h('span', { class: 'setup-n', 'aria-hidden': 'true' }, n), h('div', {}, h('h3', {}, title), body));
     setupView = {
+      refresh,
+      // The direct check's ticket was taken: the extension in that browser reached Stepwise.
+      passed(name) {
+        if (checking) clearTimeout(checking.timer);
+        checking = null;
+        refresh();
+        result.replaceChildren(h('p', { class: 'setup-done' }, icon('check'),
+          `Connected ✓${name ? ` ${name}` : ''} — you’re ready. Send to ADO will fill the Test Case for you.`));
+        $('#dialog .btn.primary')?.focus();
+      },
+      // The clipboard check's answer was pasted.
       checked() {
         showStatus();
         result.replaceChildren(h('p', { class: 'setup-done' }, icon('check'), 'It works. You’re ready to send cases to ADO.'));
         $('#dialog .btn.primary')?.focus();
       },
     };
+    refresh();
     try {
       await ask({
-        title: 'Set up the browser extension',
+        title: 'Connect Stepwise to your browser',
         body: h('div', { 'data-setup': '' },
           status,
           h('ol', { class: 'setup-steps' },
-            step(1, 'Install it',
-              h('p', {}, 'In Chrome, Edge, Arc, Brave or Vivaldi, open the extensions page, turn on Developer mode, choose Load unpacked and pick the ', h('code', {}, 'extension'), ' folder.'),
-              extFolder ? h('button', { class: 'btn small', type: 'button', onclick: () => invoke('reveal_extension_folder').catch(e => toast(`Couldn’t show the folder: ${e}`)) }, icon('folder'), isMac ? 'Show the folder in Finder' : 'Show the folder') : null,
-              h('p', { class: 'help' }, 'It switches itself on in ADO tabs that are already open.')),
-            step(2, 'Your ADO project address', addr, addrError, h('p', { class: 'help' }, 'The same address as in Settings. Saved in stepwise.json.')),
+            step(1, 'Your ADO project address', addr, addrError, h('p', { class: 'help' }, 'The same address as in Settings. Saved in stepwise.json.')),
+            step(2, 'Your browsers', conn),
             step(3, 'Open ADO in', browser, h('p', { class: 'help' }, 'Choose a browser that has the extension. Every ADO link in Stepwise opens there.')),
-            step(4, 'Check it works',
-              h('p', {}, 'Stepwise copies a test message and opens your ADO project. Nothing in ADO is changed.'),
-              h('button', { class: 'btn', type: 'button', onclick: check }, 'Check the extension'),
-              checkError, result))),
+            step(4, 'Check the connection', checkHelp,
+              h('button', { class: 'btn', type: 'button', onclick: () => (viaClipboard() ? checkClipboard() : checkDirect()) }, 'Check the connection'),
+              checkError, result),
+            step(5, 'Get the extension',
+              h('p', {}, 'In Chrome or Edge, open the extensions page, turn on Developer mode, choose Load unpacked and pick the ', h('code', {}, 'extension'), ' folder.'),
+              extFolder ? h('button', { class: 'btn small', type: 'button', onclick: () => invoke('reveal_extension_folder').catch(e => toast(`Couldn’t show the folder: ${e}`)) }, icon('folder'), isMac ? 'Show the folder in Finder' : 'Show the folder') : null,
+              h('p', { class: 'help' }, 'It switches itself on in ADO tabs that are already open. Arc, Brave and Vivaldi can run it with copy and paste.')))),
         buttons: [{ label: 'Done', value: 'ok', primary: true }],
       });
     } finally {
       setupView = null;
+      if (checking) clearTimeout(checking.timer);
     }
     commitAddr();
+  }
+
+  // The check's ticket was taken. With the box closed (the answer came late), a toast says so.
+  function checkPassed(browser) {
+    if (browser) {
+      state.hellos[browser] = { version: state.hellos[browser]?.version || '', at: Date.now() };
+      LS.set('sw.hellos', state.hellos);
+    }
+    if (setupView) setupView.passed(browser);
+    else toast(`Connected ✓${browser ? ` ${browser}` : ''} — you’re ready. Send to ADO will fill the Test Case for you.`, null, 8000);
+    renderTop();
+    front();
   }
 
   // ---------- dialogs ----------
@@ -3470,11 +4037,17 @@
       }, 'Add or update the AI instruction files'), ' (AGENTS.md, CLAUDE.md and the Claude commands). Edits you made to AGENTS.md are kept.') : null;
     const ai = assistantSelect();
     const browser = browserSelect(browsers);
+    await loadConnection();
+    // "With copy and paste" only shows once it's been needed or chosen (or on Windows, where it's the way for now).
+    const offerClipboard = state.settings.send_with === 'clipboard' || isWindows || LS.get('sw.clipboardSeen', false);
     const sendWith = h('select', { class: 'field', 'aria-label': 'Send to ADO uses' },
       state.settings.send_with ? null : h('option', { value: '' }, 'Ask the first time'),
-      h('option', { value: 'extension' }, 'The browser extension'),
+      h('option', { value: 'extension' }, 'Browser extension'),
+      offerClipboard ? h('option', { value: 'clipboard' }, 'Browser extension, with copy and paste') : null,
       h('option', { value: 'cells' }, 'Cell by cell (no extension)'));
     sendWith.value = state.settings.send_with || '';
+    const autoFill = h('input', { type: 'checkbox', checked: state.settings.auto_fill !== false });
+    const conn = connSummary();
     let toSetup = false;
     const r = await ask({
       title: 'Settings',
@@ -3483,9 +4056,11 @@
         h('div', { class: 'two-up' },
           h('label', {}, h('span', { class: 'lbl' }, 'Open ADO in'), browser),
           h('label', {}, h('span', { class: 'lbl' }, 'Send to ADO uses'), sendWith)),
+        h('label', { class: 'check', style: 'margin:12px 0 4px' }, autoFill,
+          h('span', {}, 'Fill the new Test Case as soon as it opens', h('span', { class: 'check-sub' }, 'Off: the page waits for a click on Fill from Stepwise. Updates always wait for your click.'))),
         h('p', { class: 'help', style: 'margin-top:6px' },
-          h('button', { class: 'link', type: 'button', onclick() { toSetup = true; $('#dialog').close(); } }, 'Set up the browser extension…'),
-          ` ${extensionStatus() === 'Not checked yet' ? 'Not checked yet.' : 'Connected.'}`),
+          h('button', { class: 'link', type: 'button', onclick() { toSetup = true; $('#dialog').close(); } }, 'Browser connection…'),
+          ` ${conn.text}.`),
         h('span', { class: 'lbl', style: 'margin-top:14px' }, 'AI assistant'), ai,
         h('p', { class: 'help', style: 'margin-top:6px' }, 'Work with AI opens your folder in this app. These three are saved in Stepwise’s own settings, not in your folder.')],
       buttons,
@@ -3503,6 +4078,7 @@
       assistant: ASSISTANTS[ai.value] ? ai.value : state.settings.assistant,
       browser: browser.value || null,
       send_with: sendWith.value || null,
+      auto_fill: autoFill.checked,
     });
     const value = url.value.trim();
     if (value && !safeBaseUrl(value)) {
@@ -3641,6 +4217,7 @@
     document.addEventListener(type, e => { if (e.dataTransfer?.types?.includes('Files') && !e.defaultPrevented) e.preventDefault(); });
   }
   listen('workspace-changed', onExternalChanges);
+  listen('bridge-request', onBridgeRequest);
   listen('copy-next', onCopyShortcut);
   listen('watch-error', ({ root, error }) => {
     if (root === state.root && !state.watchWarned) toast(watchProblem(error), null, 12000);
@@ -3674,14 +4251,17 @@
     if (stored && typeof stored === 'object') {
       Object.assign(state.settings, {
         assistant: stored.assistant || null, browser: stored.browser || null,
-        send_with: stored.send_with === 'extension' || stored.send_with === 'cells' ? stored.send_with : null,
+        send_with: ['extension', 'clipboard', 'cells'].includes(stored.send_with) ? stored.send_with : null,
         extension_seen: !!stored.extension_seen,
+        auto_fill: stored.auto_fill !== false,
       });
     }
+    await loadConnection();
     renderTop();
     // Reopen the folder you were last working in.
     const first = state.folders[0];
     if (first && LS.get('sw.mode', 'folder') !== 'demo') await openFolder(first.path, { entry: first, quiet: true });
+    else linkHeld();
   }
   boot();
 })();

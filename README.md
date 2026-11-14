@@ -79,6 +79,9 @@ This repository contains only the app and fictional demo data. Your test cases n
 - **Stepwise itself makes no network calls.** No analytics, no CDNs, no uploads. Links to ADO open
   in your browser only when you click them, using the project URL you set. Work with AI opens your
   own Claude or Codex app, which talks to Anthropic or OpenAI as it always does.
+- **The browser extension talks to Stepwise on your computer only**, through the browser and a
+  private file in Stepwise's settings folder that only your user account can open. Nothing listens
+  on the network. The extension never calls ADO's API, holds no token, and never presses Save.
 - **Demo data** (`src/sample.js`) is a made-up expense-report app ("Expense Hub").
 
 ## Writing steps
@@ -124,18 +127,16 @@ you need them there.
 **Send to ADO** in the top bar sends the open case. The first time, Stepwise asks how you want to
 send cases (you can change it in Settings, under *Send to ADO uses*):
 
-- **With the browser extension** (Chrome, Edge, Arc, Brave, Vivaldi). Stepwise copies the case and
-  opens ADO: the case's own work item if it has an ADO ID, otherwise a new Test Case with its tags,
-  priority, area path, assigned to and state already filled in. Press ⌘V (Ctrl+V) on that page and
-  the extension fills in the title, steps and description. If a cell still says TODO, Stepwise asks
-  first. Until the new work item's ID is known, the case header says **Sent — waiting for its ADO
-  ID**: after you save in ADO, click **✓ #1234 — Copy ID for Stepwise** (the Stepwise button next
-  to Save) and press ⌘V anywhere in Stepwise, and the case is linked. You can also type the ID, or
-  press ✕ to stop waiting; it stops by itself after 30 minutes.
+- **With the browser extension** (Chrome and Edge). Stepwise opens ADO in your browser: the case's
+  own work item if it has an ADO ID, otherwise a new Test Case with its tags, priority, area path,
+  assigned to and state already filled in. The extension fills in the title, steps and description
+  by itself (the Stepwise button next to Save shows **Filling 7 of 12… Stop**), and you check it and
+  press Save. The new ADO ID comes straight back to Stepwise and the case header changes to **ADO
+  #1234**. If a cell still says TODO, Stepwise asks first.
 
-  For a case that's already in ADO, Send to ADO opens its work item instead. Press ⌘V there and the
-  extension shows what will change ("Steps: 2 changed, 1 added") and updates the steps, title and
-  description when you click **Update**. You still press Save.
+  For a case that's already in ADO, Send to ADO opens its work item and the extension shows what
+  will change ("Update #1002 from Stepwise? Steps: 2 changed, 1 added"). Nothing is typed until you
+  click **Update**; you still press Save.
 - **Cell by cell** (no extension needed): copy mode. A strip under the steps shows the next cell,
   with Back, Copy and Skip, and the row it comes from is highlighted in the editor. Each Copy copies
   the next cell (title, then each step's action and expected result, then the description); empty
@@ -153,17 +154,33 @@ send cases (you can change it in Settings, under *Send to ADO uses*):
   A cell with a TODO is never copied on the first press: the strip (and, with the shortcut, Stepwise
   coming to the front) tells you, and a second press copies it anyway.
 
-The menu next to Send to ADO has both ways whatever you chose, **Copy for the extension without
-opening ADO** (for when the right page is already open), **Get a case from ADO**, **Export CSV**,
-**Set up the browser extension** and **Open ADO in**. Stepwise opens every ADO link (Send to ADO,
-the ADO ID in a case's header, requirement links) in the browser you choose there; Safari and
-Firefox can't run the extension, so they're marked "cell by cell only".
+The menu next to Send to ADO has both ways whatever you chose, **Get a case from ADO…**, **Get
+changes from ADO #1234** (for a linked case), **Export CSV**, **Browser connection…** and **Browser**
+(which browser ADO opens in). Every ADO link Stepwise opens uses that browser; Safari and Firefox
+can't run the extension, so they're marked "cell by cell only".
 
-**Set up the browser extension** (also in Settings) walks through installing it (for now: Load
-unpacked with the `extension/` folder; it switches itself on in ADO tabs that are already open), your ADO project
-address, the browser, and **Check the extension**: Stepwise copies a test message and opens your
-ADO project; press ⌘V there, then ⌘V back in Stepwise, and it shows "Connected" with the browser and
-the extension's version.
+### Connecting the extension
+
+1. Install the extension in Chrome or Edge (for now: open the browser's extensions page, turn on
+   Developer mode, choose **Load unpacked** and pick the `extension/` folder; **Browser connection…**
+   has a button that shows you the folder). The browser asks for one extra permission:
+   *"Communicate with cooperating native applications"*.
+2. In Stepwise, **Send to ADO ▾ → Browser connection…** → **Connect**. This tells Chrome and Edge
+   that the Stepwise extension, and nothing else, may reach Stepwise on this computer. It needs no
+   admin rights, and **Disconnect** undoes it.
+3. **Check the connection** opens your ADO project; the extension says hello and Stepwise shows
+   **Connected ✓** with the browser and the extension's version.
+
+The extension and Stepwise talk to each other directly on your computer: no network, no port. The
+extension can ask Stepwise only for the case you're sending, the case and folder you have open, and
+whether an ADO ID is linked to a case here. Stepwise must be open; if it isn't, the extension's
+popup offers **Open Stepwise**, and an ID saved meanwhile is handed over the next time it's open.
+
+**If your browser can't connect** (some organisations don't allow extensions to talk to apps, and
+the direct connection isn't on Windows yet), the extension uses copy and paste instead: Send to ADO
+copies the case, you press ⌘V (Ctrl+V) on the Test Case, and after Save you click **Copy ID for
+Stepwise** and press ⌘V in Stepwise. Choose it in Settings (*Browser extension, with copy and
+paste*) or from Browser connection.
 
 A case's **Preview** tab shows exactly what every route sends, numbered the way ADO numbers it, so
 "Repeat steps" stays correct. Click any cell to copy just that cell. Choose how blocks go out:
@@ -183,14 +200,16 @@ so the Preview tab stays one click away on the rail.
 
 ### Getting cases from ADO
 
-With the extension, open a saved Test Case in ADO, click **Copy for Stepwise**, and press ⌘V
-anywhere in Stepwise (or use **Paste a case from ADO** under the **+** at the top of the case list).
-A case that isn't here yet is added with its ADO ID. One that is (same ADO ID) is compared with what
-Stepwise would send: Stepwise lists what changed in ADO ("Step 4 expected result changed · Step 6
-added · State: Design → Ready"), shows the changes to the case file if you ask, and updates the
-case when you choose **Update** (with Undo). Steps that come from a block or a "Repeat steps" can't
-be written back, because ADO only has the written-out text: they're listed as not applied, with a
-link to the block.
+With the extension, on a saved Test Case in ADO, click **Send to Stepwise** (the Stepwise button
+next to Save, or the extension's icon in the browser toolbar): it goes straight into the folder
+Stepwise has open. Or, in Stepwise, choose **Get a case from ADO…** (in the Send to ADO menu and under
+the **+** at the top of the case list) and type its ID or paste its link; Stepwise opens it and the
+extension reads it. A case that isn't here yet is added with its ADO ID. One that is (same ADO ID) is
+compared with what Stepwise would send: Stepwise lists what changed in ADO ("Step 4 expected result
+changed · Step 6 added · State: Design → Ready"), shows the changes to the case file if you ask, and
+updates the case when you choose **Update** (with Undo). **Get changes from ADO #1234** does the same
+for the open case. Steps that come from a block or a "Repeat steps" can't be written back, because
+ADO only has the written-out text: they're listed as not applied, with a link to the block.
 
 ## Working with AI
 
@@ -300,7 +319,7 @@ duplicate titles) as you type.
 | `src/core.js` | File format, export, checks and diffs (no UI) |
 | `src/sample.js` | Fictional demo data |
 | `src/workspace.js` | The AGENTS.md, CLAUDE.md and commands added to test case folders, and the Work with AI prompts |
-| `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant and the browser ADO opens in, and copy mode's shortcut and Keep on top |
+| `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant and the browser ADO opens in, the browser extension's direct connection (`bridge.rs`), and copy mode's shortcut and Keep on top |
 | `test.js` | `node test.js` runs the format, export and workspace file tests; `cargo test` in `src-tauri/` runs the backend's |
 | `.github/workflows/` | CI, and release builds for macOS, Windows and Linux |
 
