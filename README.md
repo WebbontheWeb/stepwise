@@ -101,7 +101,8 @@ This repository contains only the app and fictional demo data. Your test cases n
 - **Use block** inserts a reusable set of steps (like ADO Shared Steps, but easier to edit). The step
   shows as one bar with the block's name: click the name to pick another block (type to search,
   arrow keys and Enter work too), the arrow at its start to expand its steps in place, and the pencil
-  to edit the block itself.
+  to edit the block itself. **Back** at the top of the block (**⌘[**, **Ctrl+[**) returns you to the
+  case and the step you left from.
 - **Repeat steps** points at an earlier range ("repeat steps 3–4 as a manager"); pick the first and
   last step the same way. It follows the steps it points at, so the numbers stay right when you
   insert, delete or move steps.

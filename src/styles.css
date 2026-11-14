@@ -329,6 +329,10 @@ select.field {
 /* ---------- document ---------- */
 
 /* Four plain lines above the steps: path, title, details, preconditions. No boxes. */
+.back-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin: 0 0 8px -6px; padding: 3px 8px 3px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--accent); font: inherit; font-size: var(--fs-sm); font-weight: var(--w-medium); cursor: pointer; }
+.back-link:hover { background: var(--accent-soft); }
+.back-link .icon { width: 16px; height: 16px; flex: none; }
+.back-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-head { display: flex; align-items: center; gap: 10px; min-height: 28px; color: var(--muted); font-size: var(--fs-xs); font-weight: var(--w-medium); margin-bottom: 2px; flex-wrap: wrap; }
 .doc-head .path { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-xs); font-weight: var(--w-regular); }
 .doc-head .acts { margin-left: auto; display: flex; gap: 2px; }

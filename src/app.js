@@ -883,7 +883,10 @@
 
   // ---------- selection ----------
 
-  function select(sel) {
+  // `from` is the case you came from when you open one of its blocks, so the block page can offer
+  // a way back. Any other navigation forgets it.
+  function select(sel, from) {
+    state.backTo = from || null;
     state.sel = sel;
     if (sel?.id !== state.freshItem) state.freshItem = null;
     state.picked.clear();
@@ -1422,10 +1425,27 @@
       renderSteps(c));
   }
 
+  // Opening a block from a case remembers where you were, for the block page's Back link.
+  function openBlockFrom(blockId, c, stepId) {
+    select({ kind: 'block', id: blockId }, { id: c.id, step: stepId || null, scroll: $('#main').scrollTop });
+  }
+  function backFromBlock() {
+    const from = state.backTo;
+    if (!from || !P().cases[from.id]) return false;
+    select({ kind: 'case', id: from.id });
+    $('#main').scrollTop = from.scroll || 0;
+    if (from.step) focusStep(from.step);
+    return true;
+  }
+
   function renderBlock(b) {
     const users = S.blockUsage(P(), b.id);
     const desc = oneLine(b.description);
+    const from = state.backTo && P().cases[state.backTo.id];
     return h('div', { class: 'doc' },
+      from ? h('button', {
+        class: 'back-link', type: 'button', title: `Back to the test case (${MOD}[)`, onclick: backFromBlock,
+      }, icon('chevleft'), h('span', {}, `Back to ${from.title || 'the test case'}`)) : null,
       h('div', { class: 'doc-head' },
         h('span', { class: 'path' }, `blocks/${b.id}.md`),
         h('span', { class: 'tag' }, `Used by ${plural(users.length, 'test case')}`),
@@ -1499,6 +1519,7 @@
       h('div', { class: 'menu-head' }, 'Keyboard shortcuts'),
       row('New step', `${MOD}↵`), row('Bold', `${MOD}B`), row('Italic', `${MOD}I`), row('Move step', `${ALT}↑↓`),
       row('Next TODO', `${MOD}${isMac ? '⇧' : 'Shift+'}T`), row('Focus mode', `${MOD}\\`),
+      row('Back from a block to its case', `${MOD}[`),
       h('p', { class: 'menu-note foot' }, 'Click a step number to select steps; Shift-click selects a range.'));
   }
   const keysOpen = () => (hasPopover ? $('#keys').matches(':popover-open') : $('#keys').classList.contains('open'));
@@ -1566,7 +1587,7 @@
           icon('block'),
           trigger,
           b ? h('span', { class: 'ref-count' }, plural(b.steps.length, 'step')) : null,
-          b ? iconBtn('pencil', 'Edit this block', () => select({ kind: 'block', id: b.id })) : null));
+          b ? iconBtn('pencil', 'Edit this block', () => openBlockFrom(b.id, item, s.id)) : null));
       if (b && open) sub = h('div', { class: 'sub' }, b.steps.length
         ? b.steps.map((bs, j) => subRow(`${i + 1}.${j + 1}`, bs.action, bs.expected))
         : h('div', { class: 'subrow' }, h('span', {}), h('span', { class: 'none' }, 'This block has no steps yet.')));
@@ -2296,7 +2317,7 @@
       blocksUsed.length ? h('div', { class: 'psec' },
         h('h3', {}, 'Blocks used'),
         blocksUsed.map(id => h('div', { class: 'lrow' }, icon('block'),
-          h('button', { class: 'link t', type: 'button', onclick: () => select({ kind: 'block', id }) }, P().blocks[id].title),
+          h('button', { class: 'link t', type: 'button', onclick: () => openBlockFrom(id, c) }, P().blocks[id].title),
           h('span', { class: 'count' }, `used in ${S.blockUsage(P(), id).length}`)))) : null,
     ];
   }
@@ -3071,6 +3092,7 @@
   });
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); flush(); }
+    if ((e.metaKey || e.ctrlKey) && e.key === '[' && !$('#dialog').open && currentItem()?.kind === 'block' && backFromBlock()) e.preventDefault();
     if ((e.metaKey || e.ctrlKey) && e.key === 'o' && !$('#dialog').open) { e.preventDefault(); setMenu(!menuOpen()); }
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === '\\' || e.code === 'Backslash') && !$('#dialog').open) { e.preventDefault(); toggleWriting(); }
     if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === 'KeyT' && !$('#dialog').open) { e.preventDefault(); nextTodo(); }
