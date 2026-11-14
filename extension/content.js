@@ -1,15 +1,16 @@
 // Stepwise for Azure DevOps.
 //
-// One rule on ADO's pages: paste brings a case in, a click takes one out.
-// - ⌘V of a case sent from Stepwise fills a new Test Case, or (after a review) updates one that
-//   already has steps, by typing into ADO's own form the way you would.
-// - The Stepwise button in the work item's toolbar always says what you can do next; on a saved
-//   Test Case it copies the case for Stepwise, and after you save a case filled from Stepwise it
-//   copies the new ID back.
-// It never calls ADO's API, never makes network calls, and never presses Save.
+// Talks to the Stepwise app directly (background.js → the browser's native messaging → Stepwise):
+// - A Test Case that Stepwise's Send to ADO opened carries a one-time ticket in its address; the
+//   extension trades it for the case and fills the form by itself (or opens the update review).
+// - After you save a case filled from Stepwise, its new ID goes straight back to Stepwise.
+// - The Stepwise button next to Save (and the toolbar popup) offer what this page can do: Fill
+//   from Stepwise, Update from Stepwise, Send to Stepwise.
+// It types into ADO's own form the way you would, never calls ADO's API, makes no network calls of
+// its own, and never presses Save.
 //
-// Everything crosses on the clipboard as HTML with a hidden data attribute (see payload.js), next
-// to a readable version, so a paste anywhere else just shows text.
+// Without a connection (an organisation that blocks it, or Stepwise not connected), the clipboard
+// route still works quietly: ⌘V of a case copied from Stepwise, Copy for Stepwise, Copy ID.
 
 (() => {
   // The background worker adds this to ADO tabs that were open before installing; don't run twice.
@@ -304,9 +305,9 @@
   };
   const named = data => `“${data.title}”${age(data.copied_at)}`;
 
-  async function go(data, mode) {
+  async function go(data, mode, extra = {}) {
     const fromId = workItemId();
-    run = { data, mode, stop: false, fromId };
+    run = { data, mode, stop: false, fromId, ticket: extra.ticket };
     const total = data.steps.length;
     try {
       setState({ kind: 'filling', done: 0, total });
@@ -319,7 +320,7 @@
       run = null;
       const todo = data.todos ? ` ${plural(data.todos, 'cell')} still say TODO.` : '';
       setState({
-        kind: 'filled', data, mode, todo, fromId, sawDirty: isDirty(),
+        kind: 'filled', data, mode, todo, fromId, sawDirty: isDirty(), ticket: extra.ticket,
         message: mode === 'fill'
           ? `Filled: title, ${plural(total, 'step')}${data.description ? ', description' : ''}. Check it and Save.${todo}`
           : `Updated from Stepwise. Check it and Save.${todo}`,
@@ -329,6 +330,106 @@
       openPanel();
     }
   }
+
+  // ---------- talking to Stepwise ----------
+
+  // Status of the connection: connected, not-running (Stepwise is closed), not-connected (Connect
+  // never clicked for this browser), blocked (the organisation doesn't allow it), or failed.
+  let conn = { status: 'unknown' };
+  async function native(msg) {
+    try {
+      const r = await (typeof window.__swNative === 'function' ? window.__swNative({ v: 1, ...msg }) : RT.sendMessage({ type: 'native', msg: { v: 1, ...msg } }));
+      return r && typeof r === 'object' ? r : { ok: false, error: 'failed' };
+    } catch {
+      return { ok: false, error: 'failed' };
+    }
+  }
+  const UNREACHED = new Set(['not-running', 'not-connected', 'blocked', 'failed', 'busy', 'unsupported']);
+  async function hello(force) {
+    if (!force && conn.at && Date.now() - conn.at < 5000) return conn;
+    const r = await native({ type: 'hello', version: VERSION, browser: BROWSER });
+    conn = r.ok ? { status: 'connected', folder: r.folder || '', case: r.case || null, at: Date.now() }
+      : { status: ['not-running', 'not-connected', 'blocked'].includes(r.error) ? r.error : 'failed', at: Date.now() };
+    if (conn.status === 'connected') flushHeld();
+    return conn;
+  }
+  const direct = () => conn.status === 'connected';
+  // Copy and paste is how it works when the browser can't reach Stepwise at all.
+  const clipboardMode = () => ['blocked', 'not-connected', 'failed'].includes(conn.status);
+
+  // A case from Stepwise, checked like a pasted one.
+  const checkCase = obj => {
+    const d = StepwisePayload.checkCase(obj, clean);
+    return d && d.kind === 'case' ? d : null;
+  };
+
+  // IDs saved while Stepwise was closed go over the next time it answers (for a week).
+  const store = globalThis.chrome?.storage?.local;
+  async function hold(item) {
+    if (!store) return;
+    const { held = [] } = await store.get('held');
+    held.push({ ...item, at: Date.now() });
+    await store.set({ held: held.filter(h => Date.now() - h.at < 7 * 864e5).slice(-50) });
+  }
+  async function flushHeld() {
+    if (!store || flushHeld.busy) return;
+    flushHeld.busy = true;
+    try {
+      const { held = [] } = await store.get('held');
+      if (!held.length) return;
+      const left = [];
+      for (const h of held) {
+        const r = await native({ type: 'saved', file: h.file, ado_id: h.ado_id, title: h.title, ticket: h.ticket });
+        if (!r.ok && UNREACHED.has(r.error)) left.push(h);
+      }
+      await store.set({ held: left });
+    } finally {
+      flushHeld.busy = false;
+    }
+  }
+
+  // Starts Stepwise, then waits for it to answer (only ever from an "Open Stepwise" click).
+  async function openStepwise(then) {
+    setState({ kind: 'message', title: 'Opening Stepwise…', text: '' });
+    await native({ type: 'open-app' });
+    for (let i = 0; i < 20 && !direct(); i++) { await sleep(750); await hello(true); }
+    if (!direct()) return setState({ kind: 'message', tone: 'bad', title: 'Stepwise didn’t open', text: 'Open it yourself, then try again.' });
+    setState({ kind: 'idle' });
+    await refreshPage();
+    if (then) then();
+  }
+
+  // ---------- tickets: the page Send to ADO opened ----------
+
+  // Stepwise opens the page with #stepwise=<ticket>. The ticket works once; the case comes from
+  // Stepwise, never from the address.
+  async function takeTicket() {
+    const m = location.hash.match(/(?:^#|&)stepwise=([0-9a-f]{16})(?![0-9a-f])/);
+    if (!m) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    const ticket = m[1];
+    const r = await native({ type: 'take-ticket', ticket });
+    if (!r.ok) { await hello(true); render(); return; }
+    conn = { ...conn, status: 'connected', at: Date.now() };
+    if (r.mode === 'check') {
+      await hello(true);
+      return notice('Connected to Stepwise ✓', `${BROWSER} and Stepwise can talk to each other${conn.folder ? ` (Stepwise has “${conn.folder}” open)` : ''}. You can switch back to Stepwise.`);
+    }
+    if (!(await waitFor(isTestCase, 20000))) return;
+    await waitFor(() => stepsRoot() && (addRow() || isReadOnly()), 15000);
+    if (r.mode === 'get') return sendOut({ ticket });
+    const data = checkCase(r.case);
+    if (!data) return;
+    if (r.mode === 'update') return handle(data, { ticket });
+    // A new case fills by itself only on the empty, editable form Stepwise opened.
+    const title = titleInput().value.trim();
+    const empty = !workItemId() && stepCount() === 0 && (!title || title === data.title.trim()) && !isReadOnly();
+    if (empty && r.auto) return go(data, 'fill', { ticket });
+    // Auto-fill off, or you'd already started on this form: say what would happen and wait.
+    if (!workItemId() && stepCount() === 0) { setState({ kind: 'offer', data, ticket, replace: !empty }); return openPanel(); }
+    return handle(data, { ticket });
+  }
+  window.addEventListener('hashchange', () => { takeTicket(); });
 
   // ---------- paste: a case comes in ----------
 
@@ -344,7 +445,7 @@
     if (!isTestCase()) return;
     if (!data) {
       // An ordinary paste goes ahead. On an empty new Test Case it's probably a missed copy.
-      if (!workItemId() && stepCount() === 0 && !titleInput().value.trim() && state.kind === 'idle') {
+      if (!direct() && !workItemId() && stepCount() === 0 && !titleInput().value.trim() && state.kind === 'idle') {
         setState({ kind: 'idle', hint: `That wasn’t a case from Stepwise. In Stepwise, click Send to ADO, then press ${MOD}V here.` });
         openPanel();
       }
@@ -369,14 +470,14 @@
       ok ? null : { label: 'Copy for Stepwise', run: () => copyToClipboard(html, text) });
   }
 
-  async function handle(data) {
+  async function handle(data, extra = {}) {
     if (isReadOnly()) return refuse('You can’t edit this test case.');
     if (hasSharedSteps()) return refuse('This test case has shared steps, which Stepwise can’t update yet.');
     const pageId = workItemId();
     if (data.ado_id && pageId && data.ado_id !== pageId) {
       return refuse(`${named(data)} is linked to #${data.ado_id}, and this is #${pageId}.`, { label: `Open #${data.ado_id}`, run: () => { location.href = location.href.replace(/\/_workitems\/edit\/\d+/, `/_workitems/edit/${data.ado_id}`); } });
     }
-    if (stepCount() === 0 && !pageId) return go(data, 'fill');
+    if (stepCount() === 0 && !pageId) return go(data, 'fill', extra);
     // The form already has steps: review first.
     const summary = await describeUpdate(data);
     if (summary.same) {
@@ -388,9 +489,10 @@
       kind: 'review', data,
       title: linked ? `Update #${pageId} from Stepwise?`
         : pageId ? `Replace #${pageId} “${titleInput().value.trim()}” with ${named(data)}?` : `Replace this Test Case’s steps with ${named(data)}?`,
-      text: `${linked ? `${named(data)}. ` : ''}${summary.text}.${pageId && !linked ? ` This case isn’t linked to #${pageId} yet. After you save, click Copy ID for Stepwise to link it.` : ''} Tags, area, priority and assigned to aren’t changed.`,
+      text: `${linked ? `${named(data)}. ` : ''}${summary.text}.${pageId && !linked ? ` This case isn’t linked to #${pageId} yet; ${direct() ? 'saving links it' : 'after you save, click Copy ID for Stepwise to link it'}.` : ''} Tags, area, priority and assigned to aren’t changed.`,
       confirm: linked ? 'Update' : pageId ? 'Replace and link' : 'Replace',
       mode: linked ? 'update' : 'replace',
+      ticket: extra.ticket,
     });
     openPanel();
   }
@@ -418,9 +520,33 @@
     if (!state.sawDirty) return;
     const id = workItemId();
     if (!sameItem(state, id)) { setState({ kind: 'idle' }); return; }
-    if (state.data.file && state.mode !== 'update') setState({ kind: 'saved', id, data: state.data });
+    const s = { id, data: state.data, ticket: state.ticket, update: state.mode === 'update' };
+    if (state.data.file && (direct() || conn.status === 'not-running')) linkBack(s);
+    else if (state.data.file && !s.update) setState({ kind: 'saved', ...s }); // copy and paste: one click copies the ID
     else setState({ kind: 'message', tone: 'good', title: `Saved #${id}.`, text: 'It matches Stepwise now.', auto: true });
   }, 700);
+
+  // Tells Stepwise the ID straight away; if it's closed, keeps it until it answers again.
+  async function linkBack(s) {
+    setState({ kind: 'linking', ...s });
+    const r = await native({ type: 'saved', file: s.data.file, ado_id: s.id, title: s.data.title, ticket: s.ticket });
+    if (r.ok) {
+      const done = s.update ? { linked: [`✓ #${s.id} updated`, ''], already: [`✓ #${s.id} updated`, ''] } : {
+        linked: [`✓ #${s.id} — linked in Stepwise`, ''], already: [`✓ #${s.id} — linked in Stepwise`, ''],
+        asked: [`✓ #${s.id} — answer in Stepwise`, 'Stepwise has a question about linking it.'],
+        held: [`✓ #${s.id} — linked when its folder is open`, 'Stepwise will link it when you open the folder the case is in.'],
+        'not-found': [`Saved #${s.id}`, `Stepwise doesn’t have “${s.data.title}” any more.`],
+      };
+      const [title, text] = done[r.result] || [`Saved #${s.id}`, ''];
+      return setState({ kind: 'message', tone: r.result === 'not-found' ? 'warn' : 'good', title, text, auto: r.result !== 'asked' && r.result !== 'not-found' });
+    }
+    // 4. Stepwise closed or busy: keep the ID and hand it over when Stepwise next answers.
+    if (r.error === 'not-running' || r.error === 'busy' || r.error === 'failed') {
+      await hold({ file: s.data.file, ado_id: s.id, title: s.data.title, ticket: s.ticket });
+      return setState({ kind: 'held', ...s });
+    }
+    setState({ kind: 'saved', ...s });
+  }
 
   // ---------- ADO → Stepwise ----------
 
@@ -434,19 +560,118 @@
     if (!picker) return [];
     return [...picker.querySelectorAll('[role="listitem"], .bolt-pill')].map(t => t.innerText.trim()).filter(t => t && t !== 'Add Tag');
   }
-  async function copyCaseOut() {
+  async function readCaseOut() {
     const id = workItemId();
     if (!id || !isTestCase()) throw new Error('open a saved Test Case first');
     if (isDirty()) throw new Error('save this test case first, so Stepwise gets what ADO has');
-    const c = {
+    return {
       id, title: titleInput().value.trim(),
       area: fieldValue('Area'), priority: fieldValue('Priority'), state: fieldValue('State'),
       assigned: document.querySelector('input[aria-label="Assigned To"]')?.value.trim() || '',
       tags: readTags(), steps: readSteps(), description: await readDescription(),
     };
+  }
+  async function copyCaseOut() {
+    const c = await readCaseOut();
     const { html, text } = StepwisePayload.encodeAdoCase(c);
     if (!(await writeClipboard(html, text))) throw new Error('the browser didn’t allow copying');
     return c;
+  }
+  const sentence = err => `${err.message[0].toUpperCase()}${err.message.slice(1)}.`;
+
+  // Send to Stepwise: the case as ADO has it, straight into the folder Stepwise has open.
+  async function sendOut(extra = {}) {
+    let c;
+    try {
+      c = await readCaseOut();
+    } catch (err) {
+      return setState({ kind: 'message', tone: 'bad', title: 'Stepwise couldn’t read this test case', text: sentence(err) });
+    }
+    setState({ kind: 'message', title: 'Sending to Stepwise…', text: '' });
+    const r = await native({ type: 'ado-case', case: c, ...extra });
+    if (!r.ok) {
+      await hello(true);
+      return setState({ kind: 'message', tone: 'bad', title: 'Stepwise didn’t answer', text: 'Nothing was added.',
+        action: { label: 'Copy it instead', run: async () => { try { await copyCaseOut(); setState({ kind: 'message', tone: 'good', title: 'Copied for Stepwise', text: `Paste it into Stepwise with ${MOD}V.`, auto: true }); } catch (e) { setState({ kind: 'message', tone: 'bad', title: 'Couldn’t copy it', text: sentence(e) }); } } } });
+    }
+    page.linked = true;
+    const done = {
+      added: ['Added to Stepwise ✓', `“${c.title}” is in Stepwise now.`],
+      review: ['Check Stepwise', 'Stepwise is showing what changed in ADO.'],
+      same: ['Stepwise already matches', `#${c.id} and Stepwise are the same.`],
+      asked: ['Answer in Stepwise', 'Stepwise has a question about this case.'],
+    }[r.result] || ['Sent to Stepwise', ''];
+    setState({ kind: 'message', tone: 'good', title: done[0], text: done[1], auto: true });
+  }
+
+  // ---------- what this page can do (the button and the popup show the same) ----------
+
+  // Whether the saved Test Case open here is linked to a case in Stepwise (asked once per page).
+  let page = { key: '', linked: null };
+  async function refreshPage() {
+    const id = workItemId();
+    const key = lastKey;
+    if (!id || !direct()) { page = { key, linked: null }; return render(); }
+    const r = await native({ type: 'status', ado_id: id });
+    page = { key, linked: r.ok ? !!r.linked : null, title: r.title || '' };
+    render();
+  }
+
+  // The resting offer: a label for the button, and what its panel and the popup say and offer.
+  function idleOffer() {
+    const id = workItemId();
+    if (direct()) {
+      if (!id) {
+        return stepCount() === 0
+          ? { label: 'Fill from Stepwise', title: 'Fill from Stepwise', text: conn.case ? `Fill with “${conn.case.title}”, open in Stepwise.` : 'Open a test case in Stepwise, then click here again.', actions: [{ id: 'fill', label: 'Fill from Stepwise', primary: true, disabled: !conn.case }] }
+          : { label: 'Replace from Stepwise', title: 'This Test Case already has steps', text: conn.case ? `Replace them with “${conn.case.title}”? You’ll see what changes first.` : 'Open a test case in Stepwise first.', actions: [{ id: 'update', label: 'Replace from Stepwise…', primary: true, disabled: !conn.case }] };
+      }
+      if (isDirty()) return { label: 'Stepwise', title: 'Save this test case first', text: 'Then Stepwise gets what ADO has.', actions: [] };
+      if (page.linked) {
+        return { label: 'Stepwise ✓', title: `#${id} is linked in Stepwise`, text: page.title ? `“${page.title}”` : '', actions: [{ id: 'send', label: 'Send changes to Stepwise', primary: true }, { id: 'update', label: 'Update from Stepwise' }] };
+      }
+      return { label: 'Send to Stepwise', direct: 'send', title: `#${id} isn’t in Stepwise`, text: `Send it to ${conn.folder ? `“${conn.folder}”` : 'Stepwise'}.`, actions: [{ id: 'send', label: 'Send to Stepwise', primary: true }, ...(conn.case && !conn.case.ado_id ? [{ id: 'update', label: `Replace it with “${conn.case.title}”…` }] : [])] };
+    }
+    if (conn.status === 'not-running') {
+      return { label: 'Stepwise isn’t open', tone: 'warn', title: 'Stepwise isn’t open', text: 'Open Stepwise to send and get test cases.', actions: [{ id: 'open-app', label: 'Open Stepwise', primary: true }, ...(id ? [{ id: 'copy', label: 'Copy for Stepwise instead' }] : [])] };
+    }
+    // Copy and paste.
+    const why = conn.status === 'blocked' ? 'This browser isn’t allowed to talk to apps on this computer (often an organisation’s setting), so Stepwise uses copy and paste.'
+      : conn.status === 'not-connected' ? 'Stepwise isn’t connected to this browser, so it uses copy and paste. To connect, open Browser connection in Stepwise’s Send to ADO menu.'
+      : 'Stepwise didn’t answer, so this uses copy and paste for now.';
+    return id
+      ? { label: 'Copy for Stepwise', direct: 'copy', title: 'Copy for Stepwise', text: `${why} Copy this test case, then press ${MOD}V in Stepwise.`.trim(), actions: [{ id: 'copy', label: 'Copy for Stepwise', primary: true }] }
+      : { label: `${MOD}V to fill from Stepwise`, title: 'Fill this Test Case from Stepwise', text: `${why} In Stepwise, click Send to ADO, then press ${MOD}V here.`.trim(), actions: [] };
+  }
+
+  async function runAction(id) {
+    closePanel();
+    if (id === 'open-app') return openStepwise();
+    if (id === 'send') return sendOut();
+    if (id === 'copy') {
+      try {
+        const c = await copyCaseOut();
+        return setState({ kind: 'message', tone: 'good', title: `Copied “${c.title}” (${plural(c.steps.length, 'step')})`, text: `Paste it into Stepwise with ${MOD}V.`, auto: true });
+      } catch (err) {
+        return setState({ kind: 'message', tone: 'bad', title: 'Stepwise couldn’t copy this test case', text: sentence(err) });
+      }
+    }
+    if (id === 'fill' || id === 'update') {
+      const r = await native({ type: 'open-case' });
+      if (!r.ok) {
+        if (r.error === 'no-case') return setState({ kind: 'message', tone: 'warn', title: 'Nothing open in Stepwise', text: 'Open a test case in Stepwise first.' });
+        await hello(true);
+        return setState({ kind: 'idle' });
+      }
+      const data = checkCase(r.case);
+      if (!data) return;
+      if (id === 'fill' && !workItemId() && stepCount() === 0) { setState({ kind: 'offer', data }); return openPanel(); }
+      const pageId = workItemId();
+      if (pageId && page.linked && data.ado_id !== pageId) {
+        return setState({ kind: 'message', tone: 'warn', title: `Open “${page.title || `#${pageId}`}” in Stepwise first`, text: `Stepwise has “${data.title}” open, which isn’t #${pageId}.` });
+      }
+      return handle(data);
+    }
   }
 
   // ---------- the toolbar button and its panel ----------
@@ -586,14 +811,13 @@
     const w = panel.offsetWidth;
     panel.style.top = `${Math.min(r.bottom + 6, innerHeight - panel.offsetHeight - 8)}px`;
     panel.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
-    (panel.querySelector('button.primary') || panel.querySelector('button'))?.focus();
+    (state.kind === 'review' ? panel.querySelector('button') : panel.querySelector('button.primary') || panel.querySelector('button'))?.focus();
   }
   document.addEventListener('pointerdown', e => { if (panel && !panel.contains(e.target) && !btn.contains(e.target)) closePanel(); }, true);
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && state.kind === 'filling' && run) { e.stopPropagation(); run.stop = true; return; }
     if (e.key === 'Escape' && noticeEl) { e.stopPropagation(); noticeEl.remove(); noticeEl = null; return; }
     if (e.key === 'Escape' && panel) { e.stopPropagation(); closePanel(); btn.focus(); }
-    if (e.key === 'Enter' && panel && state.kind === 'review' && !e.target.closest?.('.swx-panel')) { e.preventDefault(); panel.querySelector('button.primary')?.click(); }
   }, true);
 
   // Clicking into the form while it's being filled pauses it rather than typing into the wrong cell.
@@ -605,19 +829,29 @@
   function panelContent() {
     const s = state;
     switch (s.kind) {
-      case 'idle':
-        if (!workItemId() || s.hint) return { title: 'Fill this Test Case from Stepwise', text: s.hint || `In Stepwise, click Send to ADO. Then press ${MOD}V here.` };
-        return null;
+      case 'idle': {
+        if (s.hint) return { title: 'Fill this Test Case from Stepwise', text: s.hint };
+        const o = idleOffer();
+        return { tone: o.tone, title: o.title, text: o.text, actions: o.actions.filter(a => !a.disabled).map(a => ({ label: a.label, primary: a.primary, run: () => runAction(a.id) })) };
+      }
+      case 'offer':
+        return { title: s.replace ? `Replace what’s here with “${s.data.title}”?` : `Fill with “${s.data.title}”?`, text: `${plural(s.data.steps.length, 'step')}${s.data.todos ? `; ${plural(s.data.todos, 'cell')} still say TODO` : ''}.`,
+          actions: [{ label: 'Cancel', run: () => setState({ kind: 'idle' }) }, { label: 'Fill', primary: true, run: () => go(s.data, 'fill', { ticket: s.ticket }) }] };
+      case 'linking':
+        return { tone: 'good', title: `Saved as #${s.id}`, text: 'Linking it in Stepwise…' };
+      case 'held':
+        return { tone: 'good', title: `Saved as #${s.id}`, text: `Stepwise isn’t open. It’ll be linked to “${s.data.title}” the next time Stepwise is open.`,
+          actions: [{ label: 'Later', run: () => setState({ kind: 'idle' }) }, { label: 'Open Stepwise', primary: true, run: () => openStepwise(() => flushHeld()) }] };
       case 'stopped':
         return { tone: 'bad', title: `Stopped at step ${s.at + 1 > s.total ? s.total : s.at + 1} of ${s.total}`, text: s.reason,
-          actions: [{ label: 'Leave it', run: () => setState({ kind: 'idle' }) }, ...(run ? [{ label: `Carry on`, primary: true, run: () => go(run.data, run.mode) }] : [])] };
+          actions: [{ label: 'Leave it', run: () => setState({ kind: 'idle' }) }, ...(run ? [{ label: `Carry on`, primary: true, run: () => go(run.data, run.mode, { ticket: run.ticket }) }] : [])] };
       case 'filled':
         return { tone: s.todo ? 'warn' : 'good', title: s.mode === 'fill' ? 'Filled from Stepwise' : 'Updated from Stepwise', text: s.message };
       case 'saved':
         return { tone: 'good', title: `Saved as #${s.id}`, text: `Copy its ID for Stepwise, then press ${MOD}V in Stepwise to link “${s.data.title}”.`,
           actions: [{ label: 'Later', run: () => setState({ kind: 'idle' }) }, { label: 'Copy ID for Stepwise', primary: true, run: copyReceipt }] };
       case 'review':
-        return { title: s.title, text: s.text, actions: [{ label: 'Cancel', run: () => setState({ kind: 'idle' }) }, { label: s.confirm, primary: true, run: () => go(s.data, s.mode) }] };
+        return { title: s.title, text: s.text, actions: [{ label: 'Cancel', run: () => setState({ kind: 'idle' }) }, { label: s.confirm, primary: true, run: () => go(s.data, s.mode, { ticket: s.ticket }) }] };
       case 'message':
         return { tone: s.tone, title: s.title, text: s.text, actions: s.action ? [{ label: 'Close', run: () => setState({ kind: 'idle' }) }, { ...s.action, primary: true }] : [] };
       default:
@@ -638,13 +872,11 @@
     if (panel) return closePanel();
     if (state.kind === 'filling') return;
     if (state.kind === 'saved') return copyReceipt();
-    if (state.kind === 'idle' && workItemId()) {
-      try {
-        const c = await copyCaseOut();
-        setState({ kind: 'message', tone: 'good', title: `Copied “${c.title}” (${plural(c.steps.length, 'step')})`, text: `Paste it into Stepwise with ${MOD}V.`, auto: true });
-      } catch (err) {
-        setState({ kind: 'message', tone: 'bad', title: 'Stepwise couldn’t copy this test case', text: `${err.message[0].toUpperCase()}${err.message.slice(1)}.` });
-      }
+    if (state.kind === 'idle') {
+      await hello();
+      // The page's one obvious action happens on the click; anything else opens the panel.
+      const o = idleOffer();
+      if (o.direct) return runAction(o.direct);
     }
     openPanel();
   }
@@ -659,12 +891,15 @@
       case 'stopped': text = `Stopped at step ${Math.min(s.at + 1, s.total)} of ${s.total}`; btn.classList.add('bad'); break;
       case 'filled': text = `${s.mode === 'fill' ? 'Filled' : 'Updated'} from Stepwise — check and Save`; btn.classList.add(s.todo ? 'warn' : 'good'); break;
       case 'saved': text = `✓ #${s.id} — Copy ID for Stepwise`; btn.classList.add('good'); break;
+      case 'offer': text = 'Fill from Stepwise'; break;
+      case 'linking': text = `✓ #${s.id} — linking in Stepwise…`; btn.classList.add('good'); break;
+      case 'held': text = s.update ? `✓ #${s.id} saved` : `✓ #${s.id} — linked when Stepwise is open`; btn.classList.add('good'); break;
       case 'review': text = 'Stepwise: review the update'; break;
       case 'message': text = s.tone === 'bad' ? 'Stepwise: see why' : (s.title.length < 40 ? s.title : 'Stepwise'); if (s.tone) btn.classList.add(s.tone); break;
-      default: text = workItemId() ? 'Copy for Stepwise' : `${MOD}V to fill from Stepwise`;
+      default: { const o = idleOffer(); text = o.label; if (o.tone) btn.classList.add(o.tone); }
     }
     label.textContent = text;
-    btn.title = s.kind === 'idle' && workItemId() ? 'Copy this test case for Stepwise' : text;
+    btn.title = text;
     if (s.kind === 'filling' && btn.parentElement) btn.after(stopLink);
     if (live.textContent !== text) live.textContent = text;
     if (panel && s.kind !== 'filling') openPanel();
@@ -688,8 +923,10 @@
     }
     // A different work item (or a new one) resets what the button says.
     const key = `${location.pathname}${location.search}`;
-    if (key !== lastKey && !(state.kind === 'filled' || state.kind === 'saved')) { if (lastKey) setState({ kind: 'idle' }); }
+    const changed = key !== lastKey;
+    if (changed && !['filled', 'saved', 'linking', 'held'].includes(state.kind)) { if (lastKey) setState({ kind: 'idle' }); }
     lastKey = key;
+    if (changed) hello(true).then(refreshPage);
     const bars = [...document.querySelectorAll('.work-item-header-command-bar.bolt-header-commandbar-button-group')].filter(b => b.offsetParent);
     const bar = bars[bars.length - 1];
     if (bar) {
@@ -705,9 +942,24 @@
   mount();
   render();
 
-  // The toolbar popup asks whether the extension is running on this tab.
+  // The toolbar popup shows what this page can do, and runs the same actions as the button.
   RT?.onMessage?.addListener((msg, sender, reply) => {
-    if (msg && msg.type === 'stepwise-ping') reply({ active: true, testCase: isTestCase(), version: VERSION });
+    if (!msg) return;
+    if (msg.type === 'stepwise-ping') reply({ active: true, testCase: isTestCase(), version: VERSION });
+    if (msg.type === 'stepwise-page') {
+      hello().then(() => {
+        if (!isTestCase()) return reply({ testCase: false, status: conn.status, folder: conn.folder || '' });
+        if (state.kind !== 'idle') {
+          const p = panelContent();
+          return reply({ testCase: true, status: conn.status, folder: conn.folder || '', busy: true, title: p?.title || label.textContent, text: p?.text || '' });
+        }
+        const o = idleOffer();
+        reply({ testCase: true, status: conn.status, folder: conn.folder || '', title: o.title, text: o.text, actions: o.actions });
+      });
+      return true;
+    }
+    if (msg.type === 'stepwise-action' && typeof msg.id === 'string') { runAction(msg.id); reply({ ok: true }); }
   });
   RT?.sendMessage?.({ type: 'stepwise-active' }).catch?.(() => {});
+  hello(true).then(() => { render(); takeTicket(); });
 })();

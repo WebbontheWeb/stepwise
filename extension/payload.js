@@ -17,6 +17,14 @@
     } catch {
       return null;
     }
+    return checkCase(data, clean);
+  }
+
+  /**
+   * A case (or the set-up check) as an object: what's inside a pasted payload, or what Stepwise
+   * sends over the direct connection. Same checks either way.
+   */
+  function checkCase(data, clean) {
     const str = v => typeof v === 'string';
     // Extensions reject any other `v`, so bump it (here and in core.js) only for a change an older
     // extension couldn't read; adding a field it can ignore doesn't need one.
@@ -78,6 +86,6 @@
     return { html, text };
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { decodePayload, encodeAdoCase, encodeReceipt, encodeCheckOk };
-  else root.StepwisePayload = { decodePayload, encodeAdoCase, encodeReceipt, encodeCheckOk };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { decodePayload, checkCase, encodeAdoCase, encodeReceipt, encodeCheckOk };
+  else root.StepwisePayload = { decodePayload, checkCase, encodeAdoCase, encodeReceipt, encodeCheckOk };
 })(typeof window !== 'undefined' ? window : globalThis);

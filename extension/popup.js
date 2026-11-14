@@ -1,33 +1,64 @@
-// The toolbar popup: says whether Stepwise is running on this tab, and offers a reload if not.
+// The toolbar popup: whether Stepwise is connected, what this page can do, and buttons that do it
+// (the page's content script runs them, the same as the button next to Save).
 
 const $ = id => document.getElementById(id);
 const ADO = /^https:\/\/(dev\.azure\.com|[^/]+\.visualstudio\.com)\//;
-const MOD = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, attrs || {});
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+
+function status(s, folder) {
+  const line = $('status');
+  line.className = s === 'connected' ? 'ok' : 'warn';
+  line.textContent = {
+    connected: `Connected to Stepwise ✓${folder ? ` · ${folder}` : ''}`,
+    'not-running': 'Stepwise isn’t open',
+    'not-connected': 'Not connected to Stepwise',
+    blocked: 'Can’t connect to Stepwise',
+  }[s] || 'Can’t reach Stepwise';
+}
 
 (async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const onAdo = tab && ADO.test(tab.url || '');
   if (!onAdo) {
-    $('status').textContent = 'Open Azure DevOps to use Stepwise.';
-    $('help').textContent = 'Stepwise works on test cases at dev.azure.com and visualstudio.com.';
+    const hello = await chrome.runtime.sendMessage({ type: 'native', msg: { v: 1, type: 'hello', version: chrome.runtime.getManifest().version, browser: '' } }).catch(() => null);
+    status(hello?.ok ? 'connected' : hello?.error, hello?.folder);
+    $('text').textContent = 'Stepwise works on Azure DevOps test cases.';
     return;
   }
-  let reply = null;
+  let page = null;
   try {
-    reply = await chrome.tabs.sendMessage(tab.id, { type: 'stepwise-ping' });
+    page = await chrome.tabs.sendMessage(tab.id, { type: 'stepwise-page' });
   } catch {
-    reply = null;
+    page = null;
   }
-  if (reply && reply.active) {
-    $('status').textContent = 'Active on this page.';
-    $('status').className = 'ok';
-    $('help').textContent = reply.testCase
-      ? `Press ${MOD}V here to fill or update this test case from Stepwise, or use the Stepwise button next to Save.`
-      : 'Open a Test Case to use Stepwise.';
+  if (!page) {
+    $('status').textContent = '';
+    $('title').textContent = 'Stepwise isn’t running on this tab yet.';
+    $('text').textContent = 'Reload the tab to turn it on.';
+    $('actions').append(el('button', { type: 'button', className: 'primary', textContent: 'Reload this tab', onclick: () => { chrome.tabs.reload(tab.id); window.close(); } }));
     return;
   }
-  $('status').textContent = 'Stepwise isn’t running on this tab yet.';
-  $('help').textContent = 'Reload the tab to turn it on.';
-  $('reload').hidden = false;
-  $('reload').addEventListener('click', () => { chrome.tabs.reload(tab.id); window.close(); });
+  status(page.status, page.folder);
+  if (!page.testCase) {
+    $('text').textContent = 'Open a Test Case to use Stepwise.';
+    return;
+  }
+  $('title').textContent = page.title || '';
+  $('text').textContent = page.text || '';
+  if (page.busy) {
+    $('help').textContent = 'See the Stepwise button next to Save.';
+    return;
+  }
+  for (const a of page.actions || []) {
+    $('actions').append(el('button', {
+      type: 'button', className: a.primary ? 'primary' : '', textContent: a.label, disabled: !!a.disabled,
+      onclick: async () => { await chrome.tabs.sendMessage(tab.id, { type: 'stepwise-action', id: a.id }).catch(() => {}); window.close(); },
+    }));
+  }
 })();
