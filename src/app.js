@@ -1669,7 +1669,7 @@
 
   // ---------- TODOs ----------
   // An assistant drafting from a transcript writes "TODO: what should happen?" wherever you didn't
-  // say. Rows with one are highlighted, the steps heading counts them, and Next TODO (⌘⇧T) goes to
+  // say. Rows with one get an amber dot, the steps heading counts them, and Next TODO (⌘⇧T) goes to
   // each in turn and selects it, ready to type over.
 
   const todoSteps = item => item.steps.filter(s => S.stepTodos(s).length);
@@ -3890,7 +3890,7 @@
           h('tbody', {},
             h('tr', {}, h('td', { class: 'n' }, 'T'), h('td', { colspan: 2 }, copyCell('title', c.title, 'title'))),
             rows.map((r, i) => h('tr', { class: `k-${r.kind}`, title: r.block ? `From block: ${r.block}` : null },
-              h('td', { class: 'n' }, i + 1),
+              h('td', { class: 'n' }, i + 1, r.kind === 'block' || r.kind === 'repeat' ? icon(r.kind) : null),
               h('td', {}, copyCell(`a${i}`, r.action, `step ${i + 1} action`)),
               h('td', {}, copyCell(`e${i}`, r.expected, `step ${i + 1} expected result`)))),
             indexOf('desc') >= 0 ? h('tr', {}, h('td', { class: 'n' }, 'D'), h('td', { colspan: 2 }, copyCell('desc', seq[indexOf('desc')].text, 'description'))) : null)),
