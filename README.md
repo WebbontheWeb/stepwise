@@ -39,8 +39,9 @@ The app ends up in `src-tauri/target/release/bundle/` (on macOS, `macos/Stepwise
 
 1. Open Stepwise. It starts with a sample project kept inside the app, so you can try things out.
 2. Click **Open your own folder** at the bottom of the sidebar and pick (or create) a folder for your
-   real test cases. Stepwise adds `cases/`, `blocks/`, `stepwise.json`, and files that let an AI assistant work on the cases with
-   you (see below). After that, every edit is saved to the files automatically.
+   real test cases. Stepwise adds `cases/`, `blocks/`, `stepwise.json`, and files that let an AI
+   assistant work on the cases with you (see below). After that, every edit is saved to the files
+   automatically.
 
 If a file changes on disk while you have unsaved edits to it (an AI assistant, a teammate or a sync
 service got there first), Stepwise doesn't overwrite it: it asks whether to keep your version or the one on
@@ -69,12 +70,14 @@ This repository contains only the app and fictional demo data. Your test cases n
 
 - **Real test cases** are saved in the folder you open. Keep that folder somewhere else (its
   own private repo, a shared drive, or just your machine). This repo's `.gitignore` excludes `cases/`,
-  `blocks/`, `transcripts/`, `stepwise.json` and CSV exports just in case.
+  `blocks/`, `transcripts/`, `runs/`, `stepwise.json` and CSV exports just in case.
 - **Changes waiting for review** are the one exception: until you keep or undo them, copies of
   the changed files' text (before and after) are kept in Stepwise's settings folder (above). They're
   deleted once reviewed, and when you remove the folder from the list. On Windows that settings
   folder is in roaming AppData, which some organizations sync.
-- **Demo mode** edits are kept in the app's local storage, not in any file.
+- **Demo mode** edits and test runs are kept in the app's local storage, not in any file.
+- **A test run you haven't finished** is kept in the app's local storage too, until you save or
+  discard it. It's also deleted when you delete its test case or remove the folder from the list.
 - **Your list of folders** is kept in Stepwise's settings folder (above).
 - **Stepwise itself makes no network calls.** No analytics, no CDNs, no uploads. Links to ADO open
   in your browser only when you click them, using the project URL you set. Work with AI opens your
@@ -114,6 +117,34 @@ This repository contains only the app and fictional demo data. Your test cases n
   insert, delete or move steps.
 - Click step numbers (Shift-click for a range) to select steps, then **Make reusable block** or
   **Repeat at end**.
+
+## Running a test
+
+**Run test**, above a case's title, takes you through the case one step at a time. Blocks and repeats
+are written out in full, so you see every step you actually do.
+
+- **Pass**, **Fail** and **Skip** (**P**, **F**, **S**) record how the step went. Pass and Skip move
+  on to the next step. Fail stays, so you can write what happened instead; **⌘↵** (**Ctrl+↵**) then
+  moves on.
+- **N** adds a note to any step. **↑** and **↓**, or a click on a step, go back to one or ahead, and you
+  can change its result.
+- **Pause** goes back to the case. The run is kept, even if you close Stepwise, and **Resume run**
+  picks it up where you left it. If the case changes in the meantime, the run keeps the steps it
+  started with and offers to start again with the new ones.
+- The pin keeps Stepwise above other windows during a run, so it can sit next to what you're testing.
+
+After the last step (or when you choose **Finish**), you see the counts and the steps that failed, were
+skipped or have a note. Stepwise suggests **Failed** if a step failed and **Passed** if every step passed;
+otherwise you choose between Passed, Failed and **Blocked**. Add where you ran it if you like, then
+**Save run**.
+
+Each run is saved as a Markdown file in `runs/` in the test case folder, with the steps as they were at
+the time, so teammates and your AI assistant can read it. Anyone who can open the folder can read your
+notes. A case's **Details** tab lists its runs, its header shows the last one, and **Requirements
+coverage** shows the last run of every case. Open a run to run the case again or **Copy summary**, which
+puts the results on the clipboard for a bug or a message.
+
+Runs stay in Stepwise: they aren't sent to ADO.
 
 ## Links
 
@@ -296,6 +327,7 @@ folders (including changes made in a folder you've switched away from) or restar
 - `.claude/commands/`: `/audit`, `/draft-case`, `/find-blocks` and `/from-transcript`, which run those
   workflows when you type them in Claude Code.
 - `transcripts/`: only when you save a transcript.
+- `runs/`: only when you save a test run.
 
 Setting up a new folder adds them; for a folder that already has test cases, Stepwise asks once and
 remembers your answer. It doesn't put back files you delete, so you can edit or remove them to suit
@@ -320,7 +352,7 @@ duplicate titles) as you type.
 | File | What it is |
 | --- | --- |
 | `src/index.html`, `src/styles.css`, `src/app.js` | The app's window |
-| `src/core.js` | File format, export, checks and diffs (no UI) |
+| `src/core.js` | File format, export, checks, test runs and diffs (no UI) |
 | `src/sample.js` | Fictional demo data |
 | `src/workspace.js` | The AGENTS.md, CLAUDE.md and commands added to test case folders, and the Work with AI prompts |
 | `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant and the browser ADO opens in, the browser extension's direct connection (`bridge.rs`), and copy mode's shortcut and Keep on top |

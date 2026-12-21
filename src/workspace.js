@@ -7,7 +7,7 @@
   'use strict';
 
   // Raise this when the files change, so folders set up earlier are offered the new version once.
-  const VERSION = 2;
+  const VERSION = 3;
 
   const AGENTS_MD = `# Test cases (Stepwise)
 
@@ -22,6 +22,8 @@ Stepwise reloads changed files straight away and lets the user keep or undo each
 - \`stepwise.json\`: settings (the ADO project URL). Leave it alone unless asked.
 - \`transcripts/\`: narrated test sessions the user saved from Stepwise, to turn into cases.
   Read them, but don't edit or delete them.
+- \`runs/\`: results of test runs the user recorded in Stepwise, one file per run. The steps in them are
+  the ones the case had at the time. Read them, but don't edit or delete them.
 - \`.claude/commands/\`: Claude Code commands that run the workflows below.
 
 ## Test case format
@@ -223,7 +225,7 @@ ${text}
   // Fingerprints of the files earlier versions of Stepwise wrote. A file that still matches one was
   // never edited, so it's safe to replace with the new version.
   const OLD = {
-    'AGENTS.md': ['9fd1ed5d', 'e611571c'],
+    'AGENTS.md': ['9fd1ed5d', 'e611571c', 'def4d3e2'],
     'CLAUDE.md': ['0125c4c0'],
     '.claude/commands/audit.md': ['cb8aa5b6'],
     '.claude/commands/draft-case.md': ['38c7ab34'],

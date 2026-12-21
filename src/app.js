@@ -49,6 +49,7 @@
     collapse: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M8 10l2 2-2 2"/>',
     send: '<path d="M20.5 3.5 10 14"/><path d="m20.5 3.5-6.5 17-4-6.5-6.5-4z"/>',
     eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+    play: '<path d="M7.5 5v14l11-7z"/>',
     alert: '<path d="M12 4 21 19.5H3z"/><path d="M12 10v4M12 16.8v.2"/>',
     grip: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
   };
@@ -75,18 +76,42 @@
     Ready: '<circle cx="8" cy="8" r="6.8" fill="currentColor"/><path d="m5 8.2 2.1 2.1L11 6.2" fill="none" stroke="var(--state-mark)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
     Closed: '<circle cx="8" cy="8" r="6.8" fill="currentColor"/><path d="M5.2 8h5.6" stroke="var(--state-mark)" stroke-width="1.7" stroke-linecap="round"/>',
   };
-  // The state comes from the case's file, so it can be any text: only ever show it as text.
-  function stateIcon(name) {
-    const known = Object.hasOwn(STATE_ICONS, name) ? name : 'Design';
+  // How a test run went, for a whole run or one of its steps. Shapes as well as colours.
+  const RESULT_ICONS = {
+    passed: STATE_ICONS.Ready,
+    failed: '<circle cx="8" cy="8" r="6.8" fill="currentColor"/><path d="m5.6 5.6 4.8 4.8M10.4 5.6l-4.8 4.8" stroke="var(--state-mark)" stroke-width="1.7" stroke-linecap="round"/>',
+    blocked: '<path d="M5.2 1.2h5.6l4 4v5.6l-4 4H5.2l-4-4V5.2z" fill="currentColor"/><path d="M8 4.6v4M8 11.2v.1" stroke="var(--state-mark)" stroke-width="1.8" stroke-linecap="round"/>',
+    skipped: '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m5.6 5.4 2.6 2.6-2.6 2.6M8.4 5.4 11 8l-2.6 2.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    none: '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 2.5"/>',
+  };
+  const RESULT_NAMES = { passed: 'Passed', failed: 'Failed', blocked: 'Blocked', skipped: 'Skipped' };
+
+  // `name` can come from a file, so it can be any text: only ever show it as text.
+  function shapeIcon(markup, name, cls) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     s.setAttribute('viewBox', '0 0 16 16');
-    s.setAttribute('class', `state-ic ${known.toLowerCase()}`);
+    s.setAttribute('class', cls);
     s.setAttribute('role', 'img');
     s.setAttribute('aria-label', name);
-    s.innerHTML = STATE_ICONS[known];
+    s.innerHTML = markup;
     const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
     title.textContent = name;
     s.prepend(title);
+    return s;
+  }
+  function stateIcon(name) {
+    const known = Object.hasOwn(STATE_ICONS, name) ? name : 'Design';
+    return shapeIcon(STATE_ICONS[known], name, `state-ic ${known.toLowerCase()}`);
+  }
+  // `beside` a word that says the same thing, it's only decoration.
+  function resultIcon(result, beside) {
+    const known = Object.hasOwn(RESULT_NAMES, result) ? result : 'none';
+    const s = shapeIcon(RESULT_ICONS[known], RESULT_NAMES[known] || 'Not run', `result-ic ${known}`);
+    if (beside) {
+      s.querySelector('title').remove();
+      for (const a of ['role', 'aria-label']) s.removeAttribute(a);
+      s.setAttribute('aria-hidden', 'true');
+    }
     return s;
   }
 
@@ -148,6 +173,8 @@
     hellos: LS.get('sw.hellos', {}), // browser name -> { version, at }: the extension's last hello from there
     tickets: S.createTicketBook(), // one-time tickets on the addresses Stepwise opens
     sends: new Map(), // case id -> where a direct Send to ADO has got to (see startSend)
+    runs: [], // finished test runs in this folder, newest first
+    running: LS.get('sw.running', {}), // folder -> case id -> a run you haven't saved yet
     held: LS.get('sw.held', {}), // folder -> [{ ado_id, file, title }]: IDs saved for a folder that isn't open
   };
   const P = () => state.project;
@@ -158,6 +185,15 @@
     if (s.kind === 'case') return P().cases[s.id] || null;
     if (s.kind === 'block') return P().blocks[s.id] || null;
     return null;
+  }
+
+  // Whether what was open before can be shown again. (Outside changes never is: they may be gone.)
+  function canOpen(sel) {
+    if (!sel) return false;
+    if (sel.kind === 'coverage') return true;
+    if (sel.kind === 'run') return !!runOf(sel.id);
+    if (sel.kind === 'result') return state.runs.some(r => r.path === sel.path);
+    return !!currentItem();
   }
 
   function sortedCases() {
@@ -722,6 +758,7 @@
       toast(`Couldn't add the sample cases: ${e}`);
     }
     state.project = loadFiles(opened.files);
+    await loadRuns();
     state.picked.clear();
     state.review = await restoreReview(opened.path, opened.files);
     saveReview();
@@ -732,7 +769,7 @@
     // Come back to the case you were on in this folder.
     const last = state.current && state.current.sel;
     state.sel = last;
-    if (!last || (last.kind !== 'coverage' && !currentItem())) selectFirst();
+    if (!canOpen(last)) selectFirst();
     renderAll();
     $('#main').scrollTop = 0;
     setSave('saved');
@@ -785,6 +822,8 @@
     state.folders = state.folders.filter(x => x !== f);
     // Its unreviewed changes (copies of case text) go too, and nothing more is remembered about it.
     state.away.delete(f.path);
+    delete state.running[f.path];
+    saveRunning();
     invoke('save_review', { folder: f.path, entries: {} }).catch(e => console.error(e));
     if (state.current === f) state.current = null;
     saveFolders();
@@ -823,6 +862,7 @@
     Object.assign(state, { mode: 'demo', root: null, current: null, disk: {}, review: new Map() });
     state.picked.clear();
     state.project = loadFiles(LS.get('sw.demo', null) || window.StepwiseSample);
+    await loadRuns();
     LS.set('sw.mode', 'demo');
     selectFirst();
     renderAll();
@@ -1539,11 +1579,12 @@
       }, icon('chevron'), name, h('span', { class: 'c' }, list.length)));
       if (open) for (const c of list) {
         kids.push(h('button', {
-          class: 'item', type: 'button', 'aria-current': cur.kind === 'case' && cur.id === c.id ? 'true' : null,
+          class: 'item', type: 'button', 'aria-current': caseOf(cur) === c.id ? 'true' : null,
           title: c.title || null, onclick: () => select({ kind: 'case', id: c.id }),
         }, stateIcon(c.state),
           h('span', { class: 'tx' }, h('span', { class: 't' }, c.title || 'Untitled test case'),
-            c.ado_id || pendingFor(c) ? h('span', { class: 'under' }, c.ado_id ? h('span', { class: 'm' }, `ADO #${c.ado_id}`) : null, pendingFor(c) ? updatedPill(c) : null) : null),
+            c.ado_id || runOf(c.id) || pendingFor(c) ? h('span', { class: 'under' }, c.ado_id ? h('span', { class: 'm' }, `ADO #${c.ado_id}`) : null,
+              runOf(c.id) ? h('span', { class: 'm on' }, 'Run in progress') : null, pendingFor(c) ? updatedPill(c) : null) : null),
           problemMark(c)));
       }
     }
@@ -1715,8 +1756,14 @@
     setKeys(false);
     const sel = state.sel;
     const main = $('#main');
+    main.classList.toggle('running', !!openRun() && !openRun().finishing);
+    syncRunOnTop();
     if (sel && sel.kind === 'coverage') return main.replaceChildren(renderCoverage());
     if (sel && sel.kind === 'review') return main.replaceChildren(renderReview());
+    const run = openRun();
+    if (run) return main.replaceChildren(...(run.finishing ? [renderFinish(run)] : [renderRun(run), renderRunBar(run)]));
+    const result = sel?.kind === 'result' && state.runs.find(r => r.path === sel.path);
+    if (result) return main.replaceChildren(renderResult(result));
     const item = currentItem();
     if (!item) {
       const none = !Object.keys(P().cases).length;
@@ -1830,6 +1877,10 @@
       h('div', { class: 'doc-head' },
         h('button', { class: 'crumb', type: 'button', title: 'Change the suite', onclick: () => openDetail('suite') }, c.suite || 'No suite'),
         h('div', { class: 'acts' },
+          h('button', {
+            class: 'btn small run-btn', type: 'button', onclick: () => startRun(c),
+            title: runOf(c.id) ? 'Carry on with the run you started' : 'Go through the steps one at a time and record how each one went',
+          }, icon('play'), runOf(c.id) ? 'Resume run' : 'Run test'),
           focusBtn('test case'),
           iconBtn('copy', 'Duplicate this test case', () => duplicateCase(c)),
           iconBtn('trash', 'Delete this test case', () => deleteCase(c), 'danger'))),
@@ -1837,7 +1888,7 @@
         class: 'title-input', value: c.title, placeholder: 'Test case title', 'data-key': 'title', 'aria-label': 'Title',
         oninput(e) { c.title = e.target.value; touch(c); },
       }),
-      h('div', { class: 'facts' }, stateChip(c), adoStatus(c)),
+      h('div', { class: 'facts' }, stateChip(c), lastRun(c), adoStatus(c)),
       notes(
         ['Description', textArea(c, 'description', 'Add what this case checks and why', 'Description')],
         ['Preconditions', textArea(c, 'preconditions', 'Add the accounts, data and settings the steps assume', 'Preconditions')]),
@@ -2904,12 +2955,13 @@
   async function deleteCase(c) {
     const r = await ask({
       title: `Delete “${c.title || 'Untitled test case'}”?`,
-      body: state.mode === 'folder' ? `This deletes cases/${c.id}.md from the folder. It doesn't touch anything in Azure DevOps.` : 'This removes it from the demo project.',
+      body: `${state.mode === 'folder' ? `This deletes cases/${c.id}.md from the folder. It doesn't touch anything in Azure DevOps.` : 'This removes it from the demo project.'}${runOf(c.id) ? ' The run you haven’t finished goes too.' : ''}${state.mode === 'folder' && runsOf(c.id).length ? ' Its finished runs stay in runs/.' : ''}`,
       buttons: [{ label: 'Cancel' }, { label: 'Delete', value: 'ok', primary: true }],
     });
     if (!r) return;
     for (const o of Object.values(P().cases)) if (o.related.includes(c.id)) { o.related = o.related.filter(x => x !== c.id); touch(o); }
     delete P().cases[c.id];
+    dropRun(c.id);
     state.deleted.add(pathOf(c));
     touch('settings');
     selectFirst();
@@ -2937,6 +2989,407 @@
     touch(a, b);
   }
 
+  // ---------- test runs ----------
+  // Going through a case step by step and recording how each one went. A run keeps its own copy of
+  // the steps from when it started. Until you save it, it's kept here on this computer (so you can
+  // stop and carry on later); saving writes it to runs/ in the folder. The demo's runs stay in the app.
+
+  const runKey = () => (state.mode === 'folder' ? state.root : 'demo');
+  const runOf = id => (id && state.running[runKey()]?.[id]) || null;
+  const openRun = () => (state.sel?.kind === 'run' ? runOf(state.sel.id) : null);
+  const runsOf = id => state.runs.filter(r => r.case === id);
+  const saveRunning = () => LS.set('sw.running', state.running);
+  function dropRun(id) {
+    if (!runOf(id)) return;
+    delete state.running[runKey()][id];
+    saveRunning();
+  }
+  // The case a page is about, for the sidebar.
+  function caseOf(sel) {
+    if (sel.kind === 'case' || sel.kind === 'run') return sel.id;
+    return sel.kind === 'result' ? state.runs.find(r => r.path === sel.path)?.case : null;
+  }
+
+  // Reads the folder's finished runs. True if they changed since last time.
+  let runFiles = '{}';
+  async function loadRuns() {
+    const key = runKey();
+    let files = {};
+    try {
+      files = (state.mode === 'folder' ? await invoke('load_runs') : LS.get('sw.demoRuns', null)) || {};
+    } catch (e) {
+      console.error(e);
+    }
+    if (key !== runKey()) return false; // you switched folders meanwhile
+    const text = JSON.stringify(files);
+    const changed = text !== runFiles;
+    runFiles = text;
+    const at = r => new Date(r.started).getTime() || 0;
+    if (changed) state.runs = Object.entries(files).map(([path, body]) => S.parseRun(path, body)).sort((a, b) => at(b) - at(a) || b.path.localeCompare(a.path));
+    return changed;
+  }
+  // Runs saved elsewhere (a teammate's, through git or a shared drive) show up when you come back to the window.
+  async function refreshRuns() {
+    if (state.mode !== 'folder' || !(await loadRuns())) return;
+    const kind = state.sel?.kind, item = currentItem();
+    if (kind === 'result' && !canOpen(state.sel)) selectFirst();
+    if (kind === 'result' || kind === 'coverage') return renderAll();
+    if (item?.kind === 'case') $('#last-run')?.replaceWith(lastRun(item));
+    if (!$('#panel').contains(document.activeElement)) renderPanel();
+  }
+
+  const runDate = r => {
+    const d = new Date(r.started);
+    return isNaN(d) ? 'Date unknown' : d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  };
+  const runAgo = r => (isNaN(new Date(r.started)) ? '' : ago(new Date(r.started).getTime()));
+  const openResult = r => select({ kind: 'result', path: r.path });
+  const countsText = steps => {
+    const n = S.runCounts(steps);
+    return [n.passed && `${n.passed} passed`, n.failed && `${n.failed} failed`, n.skipped && `${n.skipped} skipped`, n.left && `${n.left} not run`].filter(Boolean).join(', ');
+  };
+
+  // Under a case's title: the run in progress, or how the last one went.
+  function lastRun(c) {
+    const now = runOf(c.id), last = runsOf(c.id)[0];
+    if (now) return h('span', { class: 'tag', id: 'last-run' }, `Run in progress, ${now.steps.filter(s => s.result).length} of ${now.steps.length} steps done`);
+    if (!last) return h('span', { id: 'last-run', hidden: true });
+    return h('button', { class: 'tag run-tag', id: 'last-run', type: 'button', title: `Open this run from ${runDate(last)}`, onclick: () => openResult(last) },
+      resultIcon(last.result, true), last.result ? `Last run ${last.result} ${runAgo(last)}`.trim() : `Last run ${runAgo(last)}`.trim());
+  }
+  // On the coverage page: how the case's last run went.
+  function runMark(c) {
+    const last = runsOf(c.id)[0];
+    return h('span', { class: 'cov-run', title: last ? `Last run ${runDate(last)}` : null }, last ? [resultIcon(last.result, true), `${RESULT_NAMES[last.result] || 'Run'} ${runAgo(last)}`.trim()] : 'Not run yet');
+  }
+  // On the Details tab.
+  function renderRuns(c) {
+    const list = runsOf(c.id);
+    const all = state.allRuns === c.id;
+    return h('div', { class: 'psec' },
+      h('h3', {}, 'Test runs'),
+      list.length ? (all ? list : list.slice(0, 4)).map(r => h('div', { class: 'lrow run-row' },
+        resultIcon(r.result),
+        h('button', { class: 'link t', type: 'button', onclick: () => openResult(r) }, runDate(r)),
+        r.environment ? h('span', { class: 'count run-env', title: r.environment }, r.environment) : null))
+        : h('p', { class: 'help' }, 'Not run yet. Choose “Run test” at the top of the case to go through its steps and record how they went.'),
+      list.length > 4 && !all ? h('button', { class: 'link', type: 'button', onclick() { state.allRuns = c.id; renderPanel(); } }, `Show all ${list.length} runs`) : null);
+  }
+
+  async function startRun(c) {
+    if (state.copyMode) await setCopyMode(false);
+    if (!runOf(c.id) && !newRun(c)) return;
+    select({ kind: 'run', id: c.id });
+    showStep('auto');
+  }
+  function newRun(c) {
+    const steps = S.runSteps(P(), c);
+    if (!steps.length) { toast('Add some steps first, then run them.'); return null; }
+    const run = {
+      case: c.id, title: c.title, ado_id: String(c.ado_id || '').trim(), preconditions: c.preconditions,
+      started: S.localTime(new Date()), at: 0, finishing: false, result: '', environment: '', notes: '', steps,
+    };
+    (state.running[runKey()] ||= {})[c.id] = run;
+    saveRunning();
+    return run;
+  }
+  // Whether the case has been edited since the run copied its steps.
+  function runOutdated(run) {
+    const c = P().cases[run.case];
+    if (!c) return false;
+    const text = (pre, steps) => JSON.stringify([pre, steps.map(s => [s.action, s.expected, s.group?.label || ''])]);
+    return text(run.preconditions, run.steps) !== text(c.preconditions, S.runSteps(P(), c));
+  }
+
+  // Puts the current step in view and the focus on `focus` (a data-key).
+  function showStep(behavior = 'smooth', focus = 'run-pass') {
+    const el = $('#main .run-step.now');
+    if (!el) return;
+    document.querySelector(`#main [data-key="${focus}"]`)?.focus({ preventScroll: true });
+    // The first step stays under the preconditions, which are what you need to read first.
+    if (openRun()?.at === 0 && behavior === 'auto') return;
+    el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : behavior });
+  }
+  function goToStep(run, i, focus) {
+    if (i < 0 || i >= run.steps.length) return;
+    run.at = i;
+    run.finishing = false;
+    run.noting = false;
+    saveRunning();
+    rerenderMain();
+    showStep('smooth', focus);
+  }
+  // On to the next step without a result, or to the end once they all have one.
+  function nextStep(run) {
+    let i = run.steps.findIndex((s, k) => k > run.at && !s.result);
+    if (i < 0) i = run.steps.findIndex(s => !s.result);
+    if (i < 0) return finishRun(run);
+    goToStep(run, i);
+  }
+  function setResult(run, result) {
+    const s = run.steps[run.at];
+    s.result = result;
+    run.result = ''; // what you chose for the whole run was about the old results
+    if (result !== 'failed') { nextStep(run); return; }
+    // A failure stays put, to say what happened.
+    saveRunning();
+    rerenderMain();
+    showStep('smooth', 'run-note');
+  }
+  function finishRun(run) {
+    run.finishing = true;
+    saveRunning();
+    renderMain();
+    $('#main').scrollTop = 0;
+    ($('#main .outcome input:checked') || $('#main .outcome input'))?.focus();
+  }
+  async function discardRun(run) {
+    if (run.steps.some(s => s.result || s.note)) {
+      const r = await ask({
+        title: 'Discard this run?',
+        body: 'The results and notes you’ve recorded are deleted. The test case itself doesn’t change.',
+        buttons: [{ label: 'Keep it' }, { label: 'Discard run', value: 'ok', primary: true }],
+      });
+      if (!r) return;
+    }
+    dropRun(run.case);
+    leaveRun(run);
+  }
+  async function restartRun(run) {
+    if (run.steps.some(s => s.result || s.note)) {
+      const r = await ask({
+        title: 'Start this run again?',
+        body: 'You’ll get the case’s steps as they are now. The results and notes you’ve recorded so far are deleted.',
+        buttons: [{ label: 'Keep going' }, { label: 'Start again', value: 'ok', primary: true }],
+      });
+      if (!r) return;
+    }
+    if (newRun(P().cases[run.case])) { renderMain(); $('#main').scrollTop = 0; showStep('auto'); }
+  }
+  function leaveRun(run) {
+    if (P().cases[run.case]) return select({ kind: 'case', id: run.case });
+    selectFirst();
+    renderAll();
+  }
+
+  let savingRun = false;
+  async function saveRun(run) {
+    const result = run.result || S.runOutcome(run.steps);
+    if (!result || savingRun) return;
+    savingRun = true;
+    const done = { ...run, result, finished: S.localTime(new Date()) };
+    const name = S.runName(done), text = S.writeRun(done);
+    try {
+      let path;
+      if (state.mode === 'folder') path = await invoke('save_run', { name, text });
+      else {
+        const files = LS.get('sw.demoRuns', null) || {};
+        for (let n = 1; !path || files[path]; n++) path = `runs/${name}${n > 1 ? `-${n}` : ''}.md`;
+        LS.set('sw.demoRuns', { ...files, [path]: text });
+      }
+      dropRun(run.case);
+      await loadRuns();
+      openResult({ path });
+      toast(state.mode === 'folder' ? `Run saved in ${path}` : 'Run saved');
+    } catch (e) {
+      toast(`Couldn’t save the run: ${e}. It’s still here, so you can try again.`, null, 8000);
+    } finally {
+      savingRun = false;
+    }
+  }
+  async function deleteResult(run) {
+    const r = await ask({
+      title: 'Delete this run?',
+      body: state.mode === 'folder' ? `This deletes ${run.path} from the folder. The test case doesn’t change.` : 'The test case doesn’t change.',
+      buttons: [{ label: 'Cancel' }, { label: 'Delete', value: 'ok', primary: true }],
+    });
+    if (!r) return;
+    try {
+      if (state.mode === 'folder') await invoke('remove_run', { path: run.path });
+      else {
+        const files = LS.get('sw.demoRuns', null) || {};
+        delete files[run.path];
+        LS.set('sw.demoRuns', files);
+      }
+    } catch (e) {
+      return toast(`Couldn’t delete the run: ${e}`);
+    }
+    await loadRuns();
+    leaveRun(run);
+  }
+
+  // Keep on top, for running with Stepwise beside the app you're testing. Only while a run is open.
+  state.runOnTop = LS.get('sw.runOnTop', false);
+  let pinning = false;
+  async function syncRunOnTop() {
+    const want = !!openRun() && state.runOnTop;
+    if (state.copyMode || pinning || !!state.onTop === want) return;
+    pinning = true;
+    await applyOnTop(want);
+    pinning = false;
+    if (want && !state.onTop) state.runOnTop = false; // not possible here (it said why)
+    syncPin();
+  }
+  function syncPin() { $('#main .run-pin')?.setAttribute('aria-pressed', String(!!state.runOnTop)); }
+
+  // A run's steps, the same table as the editor: what you do, what you should see, and how it went.
+  // `run` is the run in progress; without it the rows only show results.
+  function runTable(steps, run) {
+    return h('section', { class: 'run-table', 'aria-label': 'Steps' },
+      h('div', { class: 'colhead' }, h('span', { class: 'sr-only' }, 'Step'), h('span', { class: 'ch-action' }, 'Action'), h('span', { class: 'ch-expected' }, 'Expected result')),
+      h('ol', { class: 'run-list' }, steps.map((s, i) => runRow(s, i, run))));
+  }
+  function runRow(s, i, run) {
+    const now = !!run && run.at === i;
+    const g = s.group;
+    return h('li', {
+      class: `run-step ${s.result || 'none'}${g ? ` in-${g.kind === 'repeat' ? 'repeat' : 'block'}` : ''}${now ? ' now' : ''}${run ? ' live' : ''}`, 'aria-current': now ? 'step' : null,
+      onclick: run && !now ? () => { if (getSelection().isCollapsed) goToStep(run, i); } : null,
+    },
+      g && g.n === 1 ? h('div', { class: `run-group ${g.kind}` }, icon(g.kind), h('span', {}, g.kind === 'repeat' ? `Repeat ${g.label}` : g.label)) : null,
+      h('div', { class: 'run-cells' },
+        run ? h('button', { class: 'num', type: 'button', 'aria-label': `Go to step ${i + 1}`, onclick(e) { e.stopPropagation(); goToStep(run, i); } }, i + 1) : h('span', { class: 'num' }, i + 1),
+        s.action ? richText(s.action, 'div', { class: 'run-do', id: now ? 'run-now' : null }) : h('div', { class: 'run-do none' }, 'No action'),
+        s.expected ? richText(s.expected, 'div', { class: 'run-see' }) : h('div', { class: 'run-see none' }, 'No expected result'),
+        h('span', { class: 'run-res' }, s.result || !run ? resultIcon(s.result) : null)),
+      now ? runNote(run, s) : s.note ? h('p', { class: 'run-said' }, s.note) : null);
+  }
+  function runNote(run, s) {
+    if (!s.result && !s.note && !run.noting) {
+      return h('div', { class: 'run-note' }, h('button', { class: 'link', type: 'button', title: 'N', onclick: () => openNote(run) }, 'Add a note'));
+    }
+    return h('div', { class: 'run-note' },
+      h('textarea', {
+        class: 'field', rows: '2', value: s.note, 'data-key': 'run-note', 'aria-label': 'Note about this step',
+        placeholder: s.result === 'failed' ? 'What happened instead?' : 'Note',
+        oninput(e) { s.note = e.target.value; saveRunning(); },
+        onkeydown(e) {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (s.result && !e.repeat) nextStep(run); }
+          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); $('#main [data-key="run-pass"]')?.focus(); }
+        },
+      }),
+      s.result ? h('button', { class: 'btn primary', type: 'button', 'data-key': 'run-next', onclick: () => nextStep(run) }, 'Next step', h('kbd', {}, `${MOD}↵`)) : null);
+  }
+  function openNote(run) {
+    run.noting = true;
+    rerenderMain();
+    showStep('smooth', 'run-note');
+  }
+
+  const runBar = steps => h('div', { class: 'run-progress', role: 'img', 'aria-label': countsText(steps) }, steps.map(s => h('i', { class: s.result || 'none' })));
+
+  function renderRun(run) {
+    const edited = runOutdated(run);
+    return h('div', { class: 'doc run' },
+      h('div', { class: 'run-top' }, h('div', { class: 'doc-head' },
+        h('span', { class: 'crumb still run' }, icon('play'), 'Test run'),
+        h('div', { class: 'acts' },
+          h('button', { class: 'icon-btn run-pin', type: 'button', title: 'Keep Stepwise on top of other windows during a run', 'aria-label': 'Keep Stepwise on top of other windows during a run', 'aria-pressed': String(!!state.runOnTop), onclick() { state.runOnTop = !state.runOnTop; LS.set('sw.runOnTop', state.runOnTop); syncPin(); syncRunOnTop(); } }, icon('pin')),
+          iconBtn('trash', 'Discard this run', () => discardRun(run), 'danger'),
+          h('button', { class: 'btn small', type: 'button', title: 'Go back to the test case. The run waits there for you', onclick: () => leaveRun(run) }, 'Pause'),
+          h('button', { class: 'btn small', type: 'button', title: 'Stop here and record how the run went', onclick: () => finishRun(run) }, 'Finish'))),
+        runBar(run.steps)),
+      h('h1', { class: 'page-title' }, run.title || 'Untitled test case'),
+      edited ? h('p', { class: 'run-edited' }, 'The test case has changed since you started. This run still has the steps from before. ',
+        h('button', { class: 'link', type: 'button', onclick: () => restartRun(run) }, 'Start again with the new steps')) : null,
+      run.preconditions.trim() ? h('div', { class: 'run-before' }, h('h2', {}, 'Before you start'), richText(run.preconditions, 'div')) : null,
+      runTable(run.steps, run));
+  }
+
+  // Pinned to the bottom of the window, so the buttons stay under the pointer from step to step.
+  function renderRunBar(run) {
+    const s = run.steps[run.at];
+    const act = (result, label, key, cls = '') => h('button', {
+      class: `btn run-act ${result} ${cls}`, type: 'button', 'data-key': `run-${{ passed: 'pass', failed: 'fail', skipped: 'skip' }[result]}`,
+      'aria-pressed': String(s.result === result), 'aria-describedby': 'run-now', title: { passed: 'The expected result is what you saw', failed: 'Something else happened', skipped: 'You couldn’t or didn’t need to do this step' }[result],
+      onclick: () => setResult(run, result),
+    }, label, h('kbd', {}, key));
+    return h('div', {
+      class: 'runbar', role: 'group', 'aria-label': 'How did this step go?',
+      onkeydown(e) { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }, // holding Enter must not pass every step
+    },
+      h('button', { class: 'icon-btn', type: 'button', title: 'Previous step (↑)', 'aria-label': 'Previous step', 'aria-disabled': run.at === 0 ? 'true' : null, onclick: () => goToStep(run, run.at - 1) }, icon('chevleft')),
+      h('span', { class: 'run-at' }, h('span', { class: 'run-word' }, 'Step '), `${run.at + 1} of ${run.steps.length}`),
+      h('button', { class: 'icon-btn', type: 'button', title: 'Next step (↓)', 'aria-label': 'Next step', 'aria-disabled': run.at === run.steps.length - 1 ? 'true' : null, onclick: () => goToStep(run, run.at + 1) }, icon('chevron')),
+      h('div', { class: 'spacer' }),
+      act('failed', 'Fail', 'F'), act('skipped', 'Skip', 'S'), act('passed', 'Pass', 'P', s.result && s.result !== 'passed' ? '' : 'primary'));
+  }
+  // P, F, S, N and the arrows, while you're not typing.
+  function runKeys(e) {
+    const run = openRun();
+    if (!run || run.finishing || $('#dialog').open || e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target !== document.body && !$('#main').contains(e.target)) return;
+    if (e.target.closest?.('input, textarea, select')) return;
+    const act = {
+      p: () => setResult(run, 'passed'), f: () => setResult(run, 'failed'), s: () => setResult(run, 'skipped'), n: () => openNote(run),
+      arrowdown: () => goToStep(run, run.at + 1), arrowup: () => goToStep(run, run.at - 1),
+    }[e.key.toLowerCase()];
+    if (act) { e.preventDefault(); act(); }
+  }
+
+  // The end of a run: how it went as a whole, where it ran, and a last look at what didn't pass.
+  function renderFinish(run) {
+    const n = S.runCounts(run.steps);
+    const suggested = S.runOutcome(run.steps);
+    const chosen = run.result || suggested;
+    const why = n.failed ? `${plural(n.failed, 'step')} failed, so this run failed, unless you say otherwise.`
+      : suggested ? 'Every step passed.'
+        : `${[n.skipped && `${plural(n.skipped, 'step')} skipped`, n.left && `${plural(n.left, 'step')} not run`].filter(Boolean).join(' and ')}, so it’s up to you.`;
+    const save = h('button', { class: 'btn primary', type: 'button', 'data-key': 'run-save', 'aria-disabled': chosen ? null : 'true', onclick: () => (run.result || S.runOutcome(run.steps) ? saveRun(run) : toast('Choose how the run went first.')) }, 'Save run');
+    const outcome = (key, label, sub) => h('label', { class: `outcome ${key}` },
+      h('input', { type: 'radio', name: 'outcome', value: key, checked: chosen === key, onchange() { run.result = key; saveRunning(); save.removeAttribute('aria-disabled'); } }),
+      resultIcon(key, true), h('span', {}, h('b', {}, label), h('span', { class: 'outcome-sub' }, sub)));
+    const seen = [...new Set(state.runs.map(r => r.environment).filter(Boolean))].slice(0, 12);
+    const look = run.steps.map((s, i) => [s, i]).filter(([s]) => s.result === 'failed' || s.result === 'skipped' || s.note);
+    return h('div', { class: 'doc run finish' },
+      h('div', { class: 'doc-head' },
+        h('button', { class: 'back-link', type: 'button', onclick: () => goToStep(run, run.at) }, icon('chevleft'), h('span', {}, 'Back to the steps')),
+        h('div', { class: 'acts' }, iconBtn('trash', 'Discard this run', () => discardRun(run), 'danger'))),
+      h('h1', { class: 'page-title' }, run.title || 'Untitled test case'),
+      runBar(run.steps),
+      h('p', { class: 'run-counts' }, `${countsText(run.steps)}.`),
+      h('fieldset', { class: 'outcomes' },
+        h('legend', {}, 'How did it go?'),
+        h('p', { class: 'help' }, why[0].toUpperCase() + why.slice(1)),
+        h('div', { class: 'outcome-row' },
+          outcome('passed', 'Passed', 'It works as described'), outcome('failed', 'Failed', 'Something went wrong'), outcome('blocked', 'Blocked', 'You couldn’t finish testing'))),
+      look.length ? h('div', { class: 'run-look' }, h('h2', {}, 'Steps to look at'),
+        h('ul', {}, look.map(([s, i]) => h('li', {}, h('button', { type: 'button', onclick: () => goToStep(run, i, 'run-note') },
+          resultIcon(s.result), h('span', { class: 'look-n' }, i + 1),
+          h('span', { class: 'look-t' }, richText(firstLine(s.action) || 'No action'), h('span', { class: 'look-note' }, s.note || (s.result === 'failed' ? 'Add what happened' : ''))),
+          icon('chevron')))))) : null,
+      h('div', { class: 'run-fields' },
+        h('label', {}, h('span', { class: 'lbl' }, 'Where you ran it (optional)'),
+          h('input', { class: 'field', list: 'env-list', value: run.environment, placeholder: 'e.g. Build 214, Edge on Windows 11', 'data-key': 'run-env', oninput(e) { run.environment = e.target.value; saveRunning(); } }),
+          h('datalist', { id: 'env-list' }, seen.map(v => h('option', { value: v })))),
+        h('label', {}, h('span', { class: 'lbl' }, 'Notes (optional)'),
+          h('textarea', { class: 'field', rows: '3', value: run.notes, placeholder: 'Anything worth knowing about the run as a whole', 'data-key': 'run-notes', oninput(e) { run.notes = e.target.value; saveRunning(); } }))),
+      h('div', { class: 'run-done' }, save,
+        h('span', { class: 'help' }, state.mode === 'folder' ? 'Saves a Markdown file in runs/. Nothing is sent to ADO.' : 'Kept with the sample project. Nothing is sent to ADO.')));
+  }
+
+  // A finished run.
+  function renderResult(run) {
+    const c = P().cases[run.case];
+    const facts = [['When', runDate(run)], ['Where', run.environment], ['Steps', countsText(run.steps)], ['Notes', run.notes]].filter(([, v]) => v);
+    return h('div', { class: 'doc run' },
+      h('div', { class: 'doc-head' },
+        c ? h('button', { class: 'back-link', type: 'button', onclick: () => select({ kind: 'case', id: c.id }) }, icon('chevleft'), h('span', {}, 'Back to the test case')) : h('span', { class: 'crumb still' }, 'Its test case has been deleted'),
+        h('div', { class: 'acts' },
+          h('button', { class: 'btn small', type: 'button', title: 'Copy the results as text, for a bug or a message', onclick: () => copySummary(run) }, icon('copy'), 'Copy summary'),
+          c ? h('button', { class: 'btn small run-btn', type: 'button', onclick: () => startRun(c) }, icon('play'), runOf(c.id) ? 'Resume run' : 'Run again') : null,
+          iconBtn('trash', 'Delete this run', () => deleteResult(run), 'danger'))),
+      h('h1', { class: 'page-title' }, run.title || 'Untitled test case'),
+      h('p', { class: `run-verdict ${run.result}` }, resultIcon(run.result, true), RESULT_NAMES[run.result] || 'No result'),
+      runBar(run.steps),
+      h('dl', { class: 'run-facts' }, facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
+      runTable(run.steps));
+  }
+  async function copySummary(run) {
+    const { text, html } = S.runSummary(run, runDate(run));
+    if (await copyText(text, html)) toast('Summary copied. Paste it into a bug or a message.');
+  }
+
   // ---------- coverage ----------
 
   function renderCoverage() {
@@ -2944,7 +3397,7 @@
     const reqs = Object.keys(cov).sort((a, b) => (+a - +b) || a.localeCompare(b));
     const unlinked = sortedCases().filter(c => !c.tests.length);
     const caseRow = c => h('li', {}, h('button', { class: 'cov-case', type: 'button', onclick: () => select({ kind: 'case', id: c.id }) },
-      stateIcon(c.state), h('span', { class: 't' }, c.title || 'Untitled test case'), problemMark(c)));
+      stateIcon(c.state), h('span', { class: 't' }, c.title || 'Untitled test case'), problemMark(c), runMark(c)));
     const linked = sortedCases().length - unlinked.length;
     return h('div', { class: 'doc' },
       h('h1', { class: 'page-title' }, 'Requirements coverage'),
@@ -2990,6 +3443,10 @@
   function renderPanel() {
     const panel = $('#panel');
     const item = currentItem();
+    // A run has the whole window: nothing in the panel is about it.
+    const noPanel = !!openRun() || state.sel?.kind === 'result';
+    $('.app').classList.toggle('no-panel', noPanel);
+    if (noPanel) { $('.app').classList.remove('panel-open'); return panel.replaceChildren(); }
     renderRail();
     if (!item) return panel.replaceChildren(h('div', { class: 'tabs' }, h('span', { class: 'tabs-title' }, 'Checks'), panelEdgeButton()), renderProjectChecks());
     const tabs = panelTabs(item);
@@ -3056,6 +3513,7 @@
           oninput(e) { c.ado_id = e.target.value.trim().replace(/^#/, ''); touch(c); refreshAdoStatus(c); },
         })),
         h('div', { class: 'prop' }, h('span', { class: 'lbl' }, 'File'), h('span', { class: 'path', title: 'File name in your folder' }, `cases/${c.id}.md`))),
+      renderRuns(c),
       renderLinks(c),
     ];
   }
@@ -4131,6 +4589,10 @@
     if (r === 'reset') {
       state.project = loadFiles(window.StepwiseSample);
       LS.set('sw.demo', null);
+      LS.set('sw.demoRuns', null);
+      delete state.running.demo;
+      saveRunning();
+      await loadRuns();
       selectFirst();
       renderAll();
       return;
@@ -4240,6 +4702,8 @@
     });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen()) setMenu(false); });
   }
+  document.addEventListener('keydown', runKeys);
+  window.addEventListener('focus', refreshRuns);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
   // Web links (ADO work items, docs) open in a browser rather than inside the app: ADO's in the
   // browser chosen for it.
@@ -4306,7 +4770,8 @@
     state.project = loadFiles(demo || window.StepwiseSample);
     const saved = LS.get('sw.sel', null);
     state.sel = saved;
-    if (!saved || (saved.kind !== 'coverage' && !currentItem())) selectFirst();
+    await loadRuns();
+    if (!canOpen(saved)) selectFirst();
     renderAll();
     state.folders = await invoke('load_folders').catch(() => []);
     const stored = await invoke('load_settings').catch(() => null);

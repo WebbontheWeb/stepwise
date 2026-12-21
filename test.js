@@ -127,6 +127,10 @@ const olderAgents = W.files['AGENTS.md'].slice(0, W.files['AGENTS.md'].indexOf('
 const appended = W.plan({ ...W.files, 'AGENTS.md': olderAgents });
 assert.deepStrictEqual(appended.map(f => f.why), ['append']);
 assert.ok(appended[0].text.startsWith(olderAgents.trimEnd()) && W.hasWorkflows(appended[0].text));
+// the version before runs/ is updated when nobody edited it
+const beforeRuns = W.files['AGENTS.md'].replace(/- `runs\/`[^]*?(?=- `\.claude)/, '');
+assert.strictEqual(W.fingerprint(beforeRuns), 'def4d3e2');
+assert.deepStrictEqual(W.plan({ ...W.files, 'AGENTS.md': beforeRuns }).map(f => `${f.path}:${f.why}`), ['AGENTS.md:update']);
 // someone else's AGENTS.md and edited commands are left alone
 assert.deepStrictEqual(W.plan({ ...W.files, 'AGENTS.md': '# Our repo\n', '.claude/commands/audit.md': 'mine\n' }), []);
 // an old full-guide CLAUDE.md is replaced, a CLAUDE.md someone wrote isn't
