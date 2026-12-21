@@ -38,8 +38,8 @@ The app ends up in `src-tauri/target/release/bundle/` (on macOS, `macos/Stepwise
 ## Start
 
 1. Open Stepwise. It starts with a sample project kept inside the app, so you can try things out.
-2. Click **Open folder** and pick (or create) a folder for your real test cases. Stepwise adds
-   `cases/`, `blocks/`, `stepwise.json`, and files that let an AI assistant work on the cases with
+2. Click **Open your own folder** at the bottom of the sidebar and pick (or create) a folder for your
+   real test cases. Stepwise adds `cases/`, `blocks/`, `stepwise.json`, and files that let an AI assistant work on the cases with
    you (see below). After that, every edit is saved to the files automatically.
 
 If a file changes on disk while you have unsaved edits to it (an AI assistant, a teammate or a sync
@@ -48,7 +48,7 @@ disk.
 
 ### Switching between folders
 
-Click the folder name in the top bar (or press **⌘O**, **Ctrl+O** on Windows and Linux) to switch
+Click the folder name at the top of the sidebar (or press **⌘O**, **Ctrl+O** on Windows and Linux) to switch
 between the folders you've opened, for example one per client. Each folder remembers which case you
 had open, and Stepwise reopens the last folder when it starts. You can rename entries (handy when two
 folders share a name) or remove them from the list; removing never touches files.
@@ -87,24 +87,26 @@ This repository contains only the app and fictional demo data. Your test cases n
 
 ## Writing steps
 
-- Under the title, a case's suite, state, priority, tags and area fold into one line, so the steps
-  start near the top. Click it (or **All details…**) to edit them and the description; Stepwise
-  remembers whether you leave the details open. The preconditions stay in view as one line.
+- Under the title are the case's state and whether it's in ADO, then its description and
+  preconditions; click any of them to edit it in place. Everything else about the case (priority,
+  suite, area path, assigned to, tags, ADO ID, links) is on the **Details** tab on the right.
+- When blocks or repeats make ADO's step numbers differ from yours, an **In ADO** column shows the
+  number each step gets there.
 - **Focus**, next to Duplicate and Delete above the title (**⌘\\**, **Ctrl+\\** on Windows and
   Linux), hides both side panels so the case gets the whole window, and brings them back. It's
   highlighted while it's on. You can also hide each one on its own: the
-  sidebar button at the top left, and the button at the end of the details panel's tabs. A hidden
+  button at the top of the sidebar, and the button at the end of the details panel's tabs. A hidden
   details panel leaves a slim rail with its tabs (and the number of problems Checks found); click
   one to slide the panel out over the editor. Stepwise remembers what you hid.
 - **⌘↵** adds a step below, **⌥↑ / ⌥↓** moves a step, or drag the handle left of its number. On
   Windows and Linux use Ctrl and Alt. Hover a step (or Tab past its expected result) for insert,
-  duplicate and delete; they float over the row's corner and step aside while you type. The
+  duplicate and delete, at the end of its row. The
   keyboard button at the end of the row of add buttons lists every shortcut.
 - **⌘B** and **⌘I** make text bold or italic in steps, expected results and descriptions. It's
   saved as Markdown (`**bold**`) and survives a paste into ADO.
 - **Use block** inserts a reusable set of steps (like ADO Shared Steps, but easier to edit). The step
   shows as one bar with the block's name: click the name to pick another block (type to search,
-  arrow keys and Enter work too), the arrow at its start to expand its steps in place, and the pencil
+  arrow keys and Enter work too), the arrow at its start to expand its steps in place, and **Edit**
   to edit the block itself. **Back** at the top of the block (**⌘[**, **Ctrl+[**) returns you to the
   case and the step you left from.
 - **Repeat steps** points at an earlier range ("repeat steps 3–4 as a manager"); pick the first and
@@ -115,7 +117,7 @@ This repository contains only the app and fictional demo data. Your test cases n
 
 ## Links
 
-The **Links** tab holds the requirements a case covers (ADO work item IDs) and related test cases.
+The **Details** tab holds the requirements a case covers (ADO work item IDs) and related test cases.
 Related links show on both cases. **Requirements coverage** shows which requirements have cases.
 Set your ADO project URL under Settings to make IDs clickable; they open in the browser chosen
 under *Open ADO in*.
@@ -259,7 +261,7 @@ sets `state: Design`, never invents an expected result (it writes `Expected: TOD
 happen?` instead), and lists its open questions. It shows you the plan before writing any files.
 
 Stepwise finds those TODOs for you (and `???`, the hand-written kind). Steps with one are
-highlighted, Checks lists each one (so the case gets a warning dot in the sidebar), and the steps
+highlighted, Checks lists each one (so the case gets a warning triangle in the sidebar), and the steps
 heading counts them. **Next TODO** (**⌘⇧T**, **Ctrl+Shift+T** on Windows and Linux) goes to each in
 turn and selects the TODO, ready to type over. Copy one cell at a time won't copy a cell with a
 TODO on the first press; press again to copy it anyway.

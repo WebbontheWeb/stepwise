@@ -49,6 +49,7 @@
     collapse: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M8 10l2 2-2 2"/>',
     send: '<path d="M20.5 3.5 10 14"/><path d="m20.5 3.5-6.5 17-4-6.5-6.5-4z"/>',
     eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+    alert: '<path d="M12 4 21 19.5H3z"/><path d="M12 10v4M12 16.8v.2"/>',
     grip: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
   };
   function icon(name) {
@@ -66,6 +67,28 @@
     return s;
   }
   const iconBtn = (name, label, onclick, cls = '') => h('button', { type: 'button', class: `icon-btn ${cls}`, title: label, 'aria-label': label, onclick }, icon(name));
+
+  // A test case's state as a small shape: half full while it's being designed, ticked when it's
+  // ready, struck through when it's closed.
+  const STATE_ICONS = {
+    Design: '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8z" fill="currentColor"/>',
+    Ready: '<circle cx="8" cy="8" r="6.8" fill="currentColor"/><path d="m5 8.2 2.1 2.1L11 6.2" fill="none" stroke="var(--state-mark)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+    Closed: '<circle cx="8" cy="8" r="6.8" fill="currentColor"/><path d="M5.2 8h5.6" stroke="var(--state-mark)" stroke-width="1.7" stroke-linecap="round"/>',
+  };
+  // The state comes from the case's file, so it can be any text: only ever show it as text.
+  function stateIcon(name) {
+    const known = Object.hasOwn(STATE_ICONS, name) ? name : 'Design';
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 16 16');
+    s.setAttribute('class', `state-ic ${known.toLowerCase()}`);
+    s.setAttribute('role', 'img');
+    s.setAttribute('aria-label', name);
+    s.innerHTML = STATE_ICONS[known];
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    title.textContent = name;
+    s.prepend(title);
+    return s;
+  }
 
   const LS = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -95,7 +118,7 @@
     folders: [],
     current: null,
     sel: null,
-    tab: LS.get('sw.tab', 'links'),
+    tab: LS.get('sw.tab', 'details'),
     expanded: new Set(),
     picked: new Set(),
     anchor: null,
@@ -108,8 +131,6 @@
     saveState: 'saved',
     drag: null,
     copyPos: {},
-    detailsOpen: LS.get('sw.details', false), // the case header's "All details" disclosure
-    freshItem: null, // a case or block just created here: its details start open
     review: new Map(), // path -> { before, after }: changes made outside the app, not reviewed yet
     disk: {}, // path -> text, as Stepwise last read or wrote it
     away: new Map(), // folder -> its disk texts when you switched away from it
@@ -850,7 +871,7 @@
   }
 
   function placeSwitcher() {
-    const btn = $('#top .proj');
+    const btn = $('#top .proj') || $('#side-head .proj');
     if (btn) placeMenu($('#switcher'), btn, { gap: 6 });
   }
 
@@ -1115,7 +1136,7 @@
         h('span', { class: 'rv-count' }, h('span', { class: 'add' }, `+${added}`), ' ', h('span', { class: 'del' }, `−${removed}`)),
         h('div', { class: 'acts' },
           h('button', { class: 'btn small', type: 'button', onclick: () => undoChange(path) }, 'Undo'),
-          h('button', { class: 'btn small primary', type: 'button', onclick: () => keepChange(path) }, icon('check'), 'Keep'))),
+          h('button', { class: 'btn small', type: 'button', onclick: () => keepChange(path) }, icon('check'), 'Keep'))),
       renderDiff(lines));
   }
 
@@ -1145,7 +1166,6 @@
   function select(sel, from) {
     state.backTo = from || null;
     state.sel = sel;
-    if (sel?.id !== state.freshItem) state.freshItem = null;
     state.picked.clear();
     state.anchor = null;
     state.copyFlash = null;
@@ -1215,6 +1235,7 @@
   function toggleSide() {
     if (layoutClass('side-float')) return toggleDrawer('side');
     setLayout({ sideHidden: !state.layout.sideHidden });
+    $('.side-toggle')?.focus(); // the button moves between the sidebar and the top bar
   }
 
   // Slide-out drawers. Opening one moves focus into it; closing it puts focus back where it was.
@@ -1249,6 +1270,15 @@
     setDrawer('panel', !open);
   }
 
+  // Opens the Details tab at one of the case's fields, sliding the panel out if it's hidden.
+  function openDetail(key) {
+    state.tab = 'details';
+    LS.set('sw.tab', state.tab);
+    renderPanel();
+    if (layoutClass('panel-float')) setDrawer('panel', true);
+    requestAnimationFrame(() => $(`#panel [data-key="${key}"]`)?.focus());
+  }
+
   function selectFirst() {
     const c = sortedCases()[0];
     state.sel = c ? { kind: 'case', id: c.id } : null;
@@ -1263,32 +1293,33 @@
     renderPanel();
   }
 
+  // The project (and the button that hides the sidebar) sit at the top of the sidebar. While the
+  // sidebar is hidden or a drawer, they move to the top bar.
   function renderTop() {
+    const sideGone = layoutClass('side-float') || layoutClass('side-hidden');
+    const toggle = h('button', {
+      class: 'icon-btn side-toggle', type: 'button', title: 'Show or hide the test cases', 'aria-label': 'Test cases',
+      'aria-expanded': layoutClass('side-float') ? String(layoutClass('side-open')) : String(!state.layout.sideHidden), onclick: toggleSide,
+    }, icon('sidebar'));
     const proj = h('button', {
       class: 'proj', type: 'button', popovertarget: 'switcher', title: `Switch folder (${MOD}O)`,
       onclick: hasPopover ? null : () => setMenu(!menuOpen()),
     },
-      icon('folder'),
+      logo(),
       h('span', { class: 'name' }, state.mode === 'folder' ? folderLabel(state.current) || baseName(state.root) : 'Sample project'),
-      state.mode === 'demo' ? h('span', { class: 'pill demo', title: 'Changes are kept inside Stepwise only. Open a folder to save real files.' }, 'Demo') : null,
       icon('chevdown'));
-    // Tasks (copy, export, AI) first; then, past a divider, the view controls.
+    $('#side-head').replaceChildren(...(sideGone ? [] : [proj, toggle]));
+    $('#side-foot').replaceChildren(...(state.mode === 'demo' ? [h('div', { class: 'demo-note' },
+      h('p', {}, 'This is a sample to try things out in. Your edits stay inside Stepwise.'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => openFolder() }, icon('folder'), 'Open your own folder'))] : []));
     $('#top').replaceChildren(...[
-      h('button', {
-        class: 'icon-btn', type: 'button', title: 'Show or hide the test cases', 'aria-label': 'Test cases',
-        'aria-expanded': layoutClass('side-float') ? String(layoutClass('side-open')) : String(!state.layout.sideHidden), onclick: toggleSide,
-      }, icon('sidebar')),
-      h('div', { class: 'brand' }, logo(), h('span', { class: 'brand-name' }, 'Stepwise')),
-      proj,
+      ...(sideGone ? [toggle, proj] : []),
       h('span', { class: 'save', id: 'save' }),
       h('div', { class: 'spacer' }),
-      sendButton(),
       h('button', { class: 'btn ghost', type: 'button', title: 'Open this folder in your AI assistant', onclick: aiDialog }, icon('sparkle'), h('span', { class: 't-label' }, 'Work with AI')),
-      h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Links, checks and preview', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
-      h('span', { class: 'top-sep', 'aria-hidden': 'true' }),
+      h('button', { class: 'btn ghost only-tiny', type: 'button', title: 'Details, checks and preview', 'aria-expanded': String(layoutClass('panel-open')), onclick: () => toggleDrawer('panel') }, icon('panel'), h('span', { class: 't-label' }, 'Details')),
       iconBtn('gear', 'Settings', settingsDialog),
-      state.mode === 'demo' ? h('button', { class: 'btn', type: 'button', title: 'Choose a folder to keep test cases in', onclick: () => openFolder() },
-        icon('folder'), h('span', { class: 't-label' }, 'Open folder')) : null,
+      sendButton(),
     ].filter(Boolean));
     setSave(state.saveState);
   }
@@ -1308,15 +1339,15 @@
             : direct ? 'Open a new Test Case in ADO and fill it in' : 'Copy this case and open a new Test Case in ADO';
     return h('div', { class: 'split', role: 'group', 'aria-label': 'Send to ADO' },
       h('button', {
-        class: 'btn ghost split-main', type: 'button', title, 'aria-disabled': c || state.copyMode ? null : 'true',
+        class: 'btn primary split-main', type: 'button', title, 'aria-disabled': c || state.copyMode ? null : 'true',
         'aria-pressed': state.copyMode || how === 'cells' ? String(!!state.copyMode) : null,
         onclick() {
           if (state.copyMode) return setCopyMode(false);
           if (c) sendToAdo(c);
         },
-      }, icon('send'), h('span', { class: 't-label' }, 'Send to ADO')),
+      }, icon('send'), h('span', { class: 't-label' }, state.copyMode ? 'Leave copy mode' : 'Send to ADO')),
       h('button', {
-        class: 'btn ghost split-more', type: 'button', title: 'More ways to send, and getting cases from ADO', 'aria-label': 'More ways to send to ADO',
+        class: 'btn primary split-more', type: 'button', title: 'More ways to send, and getting cases from ADO', 'aria-label': 'More ways to send to ADO',
         'aria-haspopup': 'menu', 'aria-expanded': String(popOpen('sendmenu')), 'aria-controls': 'sendmenu',
         popovertarget: 'sendmenu', onclick: hasPopover ? null : () => setPop('sendmenu', !popOpen('sendmenu')),
       }, icon('chevdown')));
@@ -1378,17 +1409,17 @@
         ? h('span', { class: 'conn-mark ok' }, ' ✓') : h('span', { class: 'conn-mark warn' }, ' · not connected')];
     menu.replaceChildren(...[
       menuItem({
-        label: 'Send with the browser extension', disabled: !c, run: () => sendToAdo(c, 'extension'),
+        label: 'Send with the browser extension', ic: 'send', disabled: !c, run: () => sendToAdo(c, 'extension'),
         sub: needCase || (how === 'extension' || how === 'clipboard' ? 'The Send to ADO button does this' : direct ? 'Opens ADO and fills in the Test Case' : 'Copies the case and opens it in ADO'),
       }),
-      menuItem({ label: 'Send cell by cell (no extension)', sub: needCase || (how === 'cells' ? 'The Send to ADO button does this' : 'You paste each cell yourself'), disabled: !c, run: () => sendToAdo(c, 'cells') }),
+      menuItem({ label: 'Send cell by cell (no extension)', ic: 'copy', sub: needCase || (how === 'cells' ? 'The Send to ADO button does this' : 'You paste each cell yourself'), disabled: !c, run: () => sendToAdo(c, 'cells') }),
       direct ? null : menuItem({ label: 'Copy for the extension without opening ADO', sub: needCase || 'For when ADO is already open', disabled: !c, run: () => sendToAdo(c, 'extension', { open: false }) }),
       menuSep(),
-      menuItem({ label: 'Get a case from ADO…', kbd: direct ? null : PASTE, run: getFromAdoDialog }),
+      menuItem({ label: 'Get a case from ADO…', ic: 'download', kbd: direct ? null : PASTE, run: getFromAdoDialog }),
       adoId ? menuItem({ label: `Get changes from ADO #${adoId}`, sub: direct ? 'Opens it, and shows what changed there' : 'Paste it here after Copy for Stepwise in ADO', run: () => getFromAdo(adoId) }) : null,
-      menuItem({ label: 'Export CSV…', sub: 'For Test Plans’ CSV import', run: exportDialog }),
+      menuItem({ label: 'Export CSV…', ic: 'export', sub: 'For Test Plans’ CSV import', run: exportDialog }),
       menuSep(),
-      menuItem({ label: 'Browser connection…', sub: connSummary().text, run: setupDialog }),
+      menuItem({ label: 'Browser connection…', ic: 'link', sub: connSummary().text, run: setupDialog }),
       menuItem({
         label: browserLine, sub: viaClipboard && how !== 'cells' ? 'With copy and paste' : null, end: 'chevron', keepOpen: true,
         async run() { await Promise.all([loadBrowsers(), loadConnection()]); renderSendMenu('browser'); menu.querySelector('.menu-item[aria-checked="true"]')?.focus(); },
@@ -1474,7 +1505,6 @@
     const cur = state.sel || {};
     const kids = [];
 
-    kids.push(h('div', { class: 'sec' }, 'Views'));
     if (state.review.size || cur.kind === 'review') kids.push(h('button', {
       class: 'item flat nav', type: 'button', 'aria-current': cur.kind === 'review' ? 'true' : null,
       onclick: () => select({ kind: 'review' }),
@@ -1485,7 +1515,7 @@
     }, icon('target'), h('span', { class: 't' }, 'Requirements coverage')));
 
     const cases = sortedCases().filter(c => matches(c, q));
-    kids.push(h('div', { class: 'sec' }, `Test cases · ${Object.keys(P().cases).length}`,
+    kids.push(h('div', { class: 'sec' }, h('span', {}, 'Test cases ', h('span', { class: 'c' }, Object.keys(P().cases).length)),
       h('button', {
         class: 'icon-btn add-btn', type: 'button', title: 'New test case, or paste one from ADO', 'aria-label': 'Add a test case',
         'aria-haspopup': 'menu', 'aria-expanded': String(popOpen('addmenu')), 'aria-controls': 'addmenu',
@@ -1511,28 +1541,37 @@
         kids.push(h('button', {
           class: 'item', type: 'button', 'aria-current': cur.kind === 'case' && cur.id === c.id ? 'true' : null,
           title: c.title || null, onclick: () => select({ kind: 'case', id: c.id }),
-        }, h('span', { class: `dot ${S.worstLevel(lintOf(c))}`, title: lintTitle(lintOf(c)) }),
-          h('span', { class: 't' }, c.title || 'Untitled test case'),
-          pendingFor(c) ? updatedPill(c) : null,
-          c.ado_id ? h('span', { class: 'm' }, `#${c.ado_id}`) : null));
+        }, stateIcon(c.state),
+          h('span', { class: 'tx' }, h('span', { class: 't' }, c.title || 'Untitled test case'),
+            c.ado_id || pendingFor(c) ? h('span', { class: 'under' }, c.ado_id ? h('span', { class: 'm' }, `ADO #${c.ado_id}`) : null, pendingFor(c) ? updatedPill(c) : null) : null),
+          problemMark(c)));
       }
     }
     if (!cases.length) kids.push(h('div', { class: 'empty-side' }, q ? 'No matching test cases.' : 'No test cases yet.'));
 
     const blocks = sortedBlocks().filter(b => matches(b, q));
-    kids.push(h('div', { class: 'sec' }, `Step blocks · ${Object.keys(P().blocks).length}`, iconBtn('plus', 'New step block', newBlockDialog)));
+    kids.push(h('div', { class: 'sec' }, h('span', {}, 'Step blocks ', h('span', { class: 'c' }, Object.keys(P().blocks).length)), iconBtn('plus', 'New step block', newBlockDialog)));
     for (const b of blocks) {
       const uses = S.blockUsage(P(), b.id).length;
       kids.push(h('button', {
         class: 'item flat', type: 'button', 'aria-current': cur.kind === 'block' && cur.id === b.id ? 'true' : null,
         title: b.title || null, onclick: () => select({ kind: 'block', id: b.id }),
-      }, icon('block'), h('span', { class: 't' }, b.title || 'Untitled block'),
-        pendingFor(b) ? updatedPill(b) : null,
+      }, icon('block'), h('span', { class: 'tx' }, h('span', { class: 't' }, b.title || 'Untitled block'),
+        pendingFor(b) ? h('span', { class: 'under' }, updatedPill(b)) : null),
+        problemMark(b),
         h('span', { class: 'm', title: `Used by ${plural(uses, 'test case')}` }, `${uses}×`)));
     }
     if (!blocks.length) kids.push(h('div', { class: 'empty-side' }, q ? 'No matching blocks.' : 'Select steps in a test case and choose “Make reusable block”.'));
 
     $('#side').replaceChildren(...kids);
+  }
+
+  // Says a case or block has something to fix; nothing when it's fine.
+  function problemMark(item) {
+    const issues = lintOf(item);
+    const level = S.worstLevel(issues);
+    if (level !== 'error' && level !== 'warn') return null;
+    return h('span', { class: `mark ${level}`, title: lintTitle(issues), role: 'img', 'aria-label': lintTitle(issues) }, icon('alert'));
   }
 
   // The "updated" marker on a changed case or block leads to its change in the review.
@@ -1562,7 +1601,9 @@
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => {
       renderSide();
-      renderPanel();
+      // Never redraw the panel under a field you're typing in: only its Checks count changes.
+      const a = document.activeElement;
+      if (a && $('#panel').contains(a) && a.matches('input, select, textarea')) { renderTabs(); renderRail(); } else renderPanel();
       updateLiveLabels();
     }, 160);
   }
@@ -1570,8 +1611,7 @@
   function updateLiveLabels() {
     const item = currentItem();
     if (!item) return;
-    const count = $('#export-count');
-    if (count && item.kind === 'case') count.textContent = stepCountText(item);
+    if (item.kind === 'case') refreshHeader(item);
     const issues = lintOf(item);
     document.querySelectorAll('#main .step').forEach(row => {
       const mine = issues.filter(i => i.step === row.dataset.id);
@@ -1580,7 +1620,9 @@
       if (dot) { dot.className = `dot ${level === 'ok' || level === 'info' ? '' : level}`; dot.title = mine.map(x => x.msg).join('\n'); }
       const step = item.steps.find(o => o.id === row.dataset.id);
       row.classList.toggle('todo', !!step && S.stepTodos(step).length > 0);
+      if (step) for (const k of ['action', 'expected']) row.classList.toggle(`no-${k}`, lacks(step, k));
     });
+    if (item.kind === 'case') showAdoNumbers(item);
     renderTodoCount(item);
   }
 
@@ -1686,6 +1728,7 @@
         h('button', { class: 'btn primary', type: 'button', onclick: newCaseDialog }, icon('plus'), 'New test case')));
     }
     main.replaceChildren(item.kind === 'case' ? renderCase(item) : renderBlock(item));
+    if (item.kind === 'case') showAdoNumbers(item);
     renderTodoCount(item);
     renderCopyStrip();
   }
@@ -1774,85 +1817,49 @@
     }, options.map(([v, label]) => h('option', { value: v, selected: String(item[key]) === v }, label)));
   }
 
-  // The case's details (suite, state, description…) fold into one line of chips, so the steps start
-  // near the top. Open or closed is remembered; a brand-new or untitled case opens them.
-  function detailsDisclosure(item, chips, body) {
-    let shown = state.detailsOpen || state.freshItem === item.id || !item.title.trim();
-    const more = h('span', { class: 'sum-more' }, shown ? 'Hide details' : 'All details…');
-    const d = h('details', { class: 'case-details', open: shown },
-      h('summary', {
-        class: 'case-summary',
-        onclick(e) {
-          // Clicking a chip opens the details at that field.
-          const key = !d.open && e.target.closest('[data-field]')?.dataset.field;
-          if (key) requestAnimationFrame(() => d.querySelector(`[data-key="${key}"]`)?.focus());
-        },
-      }, h('span', { class: 'sum-line' }, chips, more)),
-      body);
-    d.addEventListener('toggle', () => {
-      if (d.open === shown) return; // the toggle event for how it was rendered
-      shown = d.open;
-      state.detailsOpen = d.open;
-      if (!d.open && state.freshItem === item.id) state.freshItem = null;
-      LS.set('sw.details', d.open);
-      more.textContent = d.open ? 'Hide details' : 'All details…';
-    });
-    return d;
+  // The case's text, above its steps: a label and the text itself, edited in place.
+  function notes(...rows) {
+    return h('div', { class: 'notes' }, rows.map(([label, el]) => h('div', { class: 'note-row' }, h('span', { class: 'note-lbl', 'aria-hidden': 'true' }, label), el)));
   }
-  const sumChip = (text, field, label) => text ? h('span', { class: 'sum-chip', 'data-field': field, title: `${label}: ${text}` }, h('span', {}, text)) : null;
   const oneLine = md => S.inlineToPlain(md).split('\n').map(l => l.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean).join(' · ');
 
+  // The state and where the case is in ADO sit under the title. Everything else about the case
+  // (suite, priority, tags…) is on the Details tab.
   function renderCase(c) {
-    const suites = [...new Set(Object.values(P().cases).map(o => o.suite).filter(Boolean))].sort();
-    const details = detailsDisclosure(c,
-      [sumChip(c.suite || 'No suite', 'suite', 'Suite'), sumChip(c.state, 'state', 'State'), sumChip(`Priority ${c.priority}`, 'priority', 'Priority'),
-        sumChip(c.tags.join(', '), 'tags', 'Tags'), sumChip(c.area && `Area: ${c.area}`, 'area', 'Area path'),
-        sumChip(c.assigned && `Assigned: ${c.assigned}`, 'assigned', 'Assigned to')],
-      [h('div', { class: 'meta' },
-        field('Suite', h('span', {}, input(c, 'suite', { list: 'suite-list', placeholder: 'e.g. Expenses / Approvals' }),
-          h('datalist', { id: 'suite-list' }, suites.map(s => h('option', { value: s })))), 'wide'),
-        field('State', selectEl(c, 'state', S.STATES.map(s => [s, s]))),
-        field('Priority', selectEl(c, 'priority', [['1', '1 · Highest'], ['2', '2'], ['3', '3'], ['4', '4 · Lowest']])),
-        field('Area path', input(c, 'area', { placeholder: 'Project\\Area' }), 'wide'),
-        field('Assigned to', input(c, 'assigned', { placeholder: 'Name or email' })),
-        field('ADO ID', h('input', {
-          class: 'field', value: c.ado_id || '', inputmode: 'numeric', placeholder: 'Add it after importing', 'data-key': 'ado_id',
-          oninput(e) { c.ado_id = e.target.value.trim().replace(/^#/, ''); touch(c); refreshAdoStatus(c); },
-        })),
-        field('Tags', h('input', {
-          class: 'field', value: c.tags.join(', '), placeholder: 'comma, separated', 'data-key': 'tags',
-          oninput(e) { c.tags = e.target.value.split(/[,;]/).map(t => t.trim()).filter(Boolean); touch(c); },
-        }), 'wide')),
-      h('div', { class: 'text-fields' },
-        field('Description', textArea(c, 'description', 'What this case checks and why', 'Description')),
-        field('Preconditions', textArea(c, 'preconditions', 'Accounts, data and settings the steps assume', 'Preconditions')))]);
-    // Preconditions matter while writing steps, so a one-line version stays in view.
-    const pre = c.preconditions.trim() ? h('div', { class: 'pre-strip' },
-      h('b', {}, 'Preconditions'), h('span', { class: 'clamp', title: S.inlineToPlain(c.preconditions) }, oneLine(c.preconditions)),
-      h('button', {
-        class: 'link', type: 'button', 'aria-label': 'Show preconditions',
-        onclick() { details.open = true; requestAnimationFrame(() => details.querySelector('[data-key="preconditions"]')?.focus()); },
-      }, 'Show')) : null;
     return h('div', { class: 'doc' },
       h('div', { class: 'doc-head' },
-        h('span', { class: 'path', title: 'File name in your folder' }, `cases/${c.id}.md`),
-        adoStatus(c, details),
+        h('button', { class: 'crumb', type: 'button', title: 'Change the suite', onclick: () => openDetail('suite') }, c.suite || 'No suite'),
         h('div', { class: 'acts' },
           focusBtn('test case'),
-          h('span', { class: 'acts-sep', 'aria-hidden': 'true' }),
           iconBtn('copy', 'Duplicate this test case', () => duplicateCase(c)),
           iconBtn('trash', 'Delete this test case', () => deleteCase(c), 'danger'))),
       h('input', {
         class: 'title-input', value: c.title, placeholder: 'Test case title', 'data-key': 'title', 'aria-label': 'Title',
         oninput(e) { c.title = e.target.value; touch(c); },
       }),
-      details, pre,
+      h('div', { class: 'facts' }, stateChip(c), adoStatus(c)),
+      notes(
+        ['Description', textArea(c, 'description', 'Add what this case checks and why', 'Description')],
+        ['Preconditions', textArea(c, 'preconditions', 'Add the accounts, data and settings the steps assume', 'Preconditions')]),
       renderSteps(c));
+  }
+
+  function stateChip(c) {
+    return h('label', { class: 'state-chip', title: 'State' }, stateIcon(c.state),
+      h('select', { 'data-key': 'state', 'aria-label': 'State', onchange(e) { c.state = e.target.value; touch(c); refreshHeader(c); } },
+        S.STATES.map(s => h('option', { value: s, selected: s === c.state }, s))));
+  }
+  // Follows changes made on the Details tab, without redrawing what you may be using.
+  function refreshHeader(c) {
+    const crumb = $('#main .crumb'), chip = $('#main .state-chip'), count = $('#export-count');
+    if (crumb) crumb.textContent = c.suite || 'No suite';
+    if (chip) { chip.querySelector('svg').replaceWith(stateIcon(c.state)); chip.querySelector('select').value = c.state; }
+    if (count) count.textContent = stepCountText(c);
   }
 
   // Where the case stands in ADO: not there yet, on its way through the browser, sent and waiting
   // for the ID ADO gives it (copy and paste), or linked.
-  function adoStatus(c, details) {
+  function adoStatus(c) {
     const send = sendOf(c);
     if (send) return sendStatus(c, send);
     const waiting = isWaiting(c); // also ends the wait once the case has an ID
@@ -1862,16 +1869,10 @@
         : h('span', { class: 'tag ado', id: 'ado-status', title: 'Add your ADO project address in Settings to open it from here' }, `ADO #${c.ado_id}`);
     }
     if (!waiting) return h('span', { class: 'tag', id: 'ado-status' }, 'Not in ADO yet');
-    const typeIt = () => {
-      const d = details || $('#main .case-details');
-      if (!d) return;
-      d.open = true;
-      requestAnimationFrame(() => d.querySelector('[data-key="ado_id"]')?.focus());
-    };
     return h('span', { class: 'tag waiting', id: 'ado-status', role: 'status' },
       h('span', { class: 'wait-dot', 'aria-hidden': 'true' }),
-      h('b', {}, 'Sent — waiting for its ADO ID'),
-      h('span', { class: 'wait-how' }, ` · after saving in ADO, click Copy ID for Stepwise, then press ${PASTE} here, or `, h('button', { class: 'link', type: 'button', onclick: typeIt }, 'type it')),
+      h('b', {}, 'Sent, waiting for its ADO ID'),
+      h('span', { class: 'wait-how' }, `After saving in ADO, click Copy ID for Stepwise, then press ${PASTE} here, or `, h('button', { class: 'link', type: 'button', onclick: () => openDetail('ado_id') }, 'type it')),
       h('button', { class: 'icon-btn wait-x', type: 'button', title: 'Stop waiting for the ADO ID', 'aria-label': 'Stop waiting for the ADO ID', onclick: () => stopWaiting(c) }, icon('x')));
   }
   function refreshAdoStatus(c) {
@@ -1965,7 +1966,7 @@
     }[s.phase];
     const silent = s.phase === 'silent';
     const act = (label, run) => h('button', { class: 'link', type: 'button', onclick: run }, label);
-    return h('span', { class: `tag waiting${silent ? ' silent' : ''}${s.phase === 'filled' || s.phase === 'review' ? ' ready' : ''}`, id: 'ado-status', role: 'status' },
+    return h('span', { class: `tag waiting${silent ? ' silent' : ''}${s.phase === 'filled' || s.phase === 'review' ? ' ready' : ''}${s.phase === 'opening' || s.phase === 'filling' ? ' busy' : ''}`, id: 'ado-status', role: 'status' },
       h('span', { class: 'wait-dot', 'aria-hidden': 'true' }),
       h('b', {}, text),
       silent ? h('span', { class: 'wait-acts' },
@@ -1990,18 +1991,15 @@
 
   function renderBlock(b) {
     const users = S.blockUsage(P(), b.id);
-    const desc = oneLine(b.description);
     const from = state.backTo && P().cases[state.backTo.id];
     return h('div', { class: 'doc' },
       from ? h('button', {
         class: 'back-link', type: 'button', title: `Back to the test case (${MOD}[)`, onclick: backFromBlock,
       }, icon('chevleft'), h('span', {}, `Back to ${from.title || 'the test case'}`)) : null,
       h('div', { class: 'doc-head' },
-        h('span', { class: 'path' }, `blocks/${b.id}.md`),
-        h('span', { class: 'tag' }, `Used by ${plural(users.length, 'test case')}`),
+        h('span', { class: 'crumb still' }, icon('block'), 'Step block'),
         h('div', { class: 'acts' },
           focusBtn('block'),
-          h('span', { class: 'acts-sep', 'aria-hidden': 'true' }),
           h('button', {
             class: 'icon-btn danger', type: 'button', disabled: users.length > 0, 'aria-label': 'Delete this block',
             title: users.length ? 'Remove this block from every test case before deleting it' : 'Delete this block',
@@ -2011,18 +2009,39 @@
         class: 'title-input', value: b.title, placeholder: 'Block name', 'data-key': 'title', 'aria-label': 'Block name',
         oninput(e) { b.title = e.target.value; touch(b, ...S.blockUsage(P(), b.id)); },
       }),
-      h('p', { class: 'help block-help' }, 'Edits here show up in every test case that uses this block.'),
-      detailsDisclosure(b,
-        [h('span', { class: 'sum-text', 'data-field': 'description' }, desc ? [h('b', {}, 'Description'), desc] : 'No description yet')],
-        h('div', { class: 'text-fields', style: 'grid-template-columns:1fr' },
-          field('Description', textArea(b, 'description', 'When to use this block', 'Description')))),
+      h('p', { class: 'help block-help' }, users.length ? `Edits here change ${users.length === 1 ? 'the test case that uses' : `all ${users.length} test cases that use`} this block.` : 'No test case uses this block yet.'),
+      notes(['Description', textArea(b, 'description', 'Add when to use this block', 'Description')]),
       renderSteps(b));
   }
 
   function stepCountText(c) {
     const n = S.flatten(P(), c, state.exportOpts).length;
-    return n === c.steps.length ? plural(n, 'step') : `${plural(c.steps.length, 'step')} here · ${n} in ADO`;
+    return n === c.steps.length ? plural(n, 'step') : `${plural(c.steps.length, 'step')}, ${n} in ADO`;
   }
+
+  // The step numbers each row becomes in ADO, where a block's steps are written out: step id ->
+  // [first, last]. Null when every number is the same in both places.
+  function adoNumbers(c) {
+    const at = new Map();
+    S.flatten(P(), c, state.exportOpts).forEach((r, i) => {
+      const span = at.get(r.src);
+      if (span) span[1] = i + 1; else at.set(r.src, [i + 1, i + 1]);
+    });
+    return c.steps.every((s, i) => at.get(s.id)?.[0] === i + 1 && at.get(s.id)[1] === i + 1) ? null : at;
+  }
+  function showAdoNumbers(c) {
+    const at = adoNumbers(c);
+    $('#main .steps')?.classList.toggle('renumbered', !!at);
+    document.querySelectorAll('#main .step').forEach(row => {
+      const [a, z] = at?.get(row.dataset.id) || [];
+      row.querySelector(':scope > .ado-n').textContent = !a ? '' : a === z ? a : `${a}–${z}`;
+      const subs = row.querySelectorAll('.sub .ado-n');
+      subs.forEach((el, j) => { el.textContent = a && z - a + 1 === subs.length ? a + j : ''; });
+    });
+  }
+
+  // A plain step that's missing its action, or has one but doesn't say what should happen.
+  const lacks = (s, key) => s.type === 'action' && (key === 'action' ? !s.action.trim() : !!s.action.trim() && !s.expected.trim());
 
   // One line saying what a step does, for the repeat pickers.
   function stepSummary(item, i) {
@@ -2037,7 +2056,7 @@
     const issues = lintOf(item);
     const rows = item.steps.map((s, i) => renderStep(item, s, i, issues.filter(x => x.step === s.id)));
     const addBtns = h('div', { class: 'addbar' },
-      h('button', { class: 'btn', type: 'button', onclick: () => insertStep(item, item.steps.length, 'action') }, icon('plus'), 'Step'),
+      h('button', { class: 'btn ghost add-step', type: 'button', title: `Add a step (${MOD}↵ in a step adds one below it)`, onclick: () => insertStep(item, item.steps.length, 'action') }, icon('plus'), 'Add step'),
       isCase && h('button', {
         class: 'btn ghost block', type: 'button', onclick: () => insertStep(item, item.steps.length, 'use'),
         title: 'Insert all the steps of a reusable block',
@@ -2051,12 +2070,13 @@
         popovertarget: 'keys', 'aria-haspopup': 'dialog', onclick: hasPopover ? null : () => setKeys(!keysOpen()),
       }, icon('keyboard')));
 
-    return h('section', { 'aria-label': 'Steps' },
+    return h('section', { class: 'steps', 'aria-label': 'Steps' },
       h('div', { class: 'steps-head' },
         h('h2', {}, 'Steps'),
         isCase ? h('span', { class: 'count', id: 'export-count' }, stepCountText(item)) : h('span', { class: 'count' }, plural(item.steps.length, 'step')),
         h('span', { class: 'todo-count', id: 'todo-count', role: 'status' })),
-      h('div', { class: 'colhead' }, h('span', {}, '#'), h('span', {}, 'Action'), h('span', {}, 'Expected result')),
+      h('div', { class: 'colhead' }, h('span', { class: 'sr-only' }, 'Step'), h('span', { class: 'ch-action' }, 'Action'), h('span', { class: 'ch-expected' }, 'Expected result'),
+        h('span', { class: 'ch-ado', title: 'The step numbers these become in ADO, where the steps in a block are written out' }, 'In ADO')),
       rows.length ? rows : h('div', { class: 'empty-steps' }, 'No steps yet.'),
       addBtns,
       state.picked.size ? renderSelBar(item) : null);
@@ -2088,7 +2108,7 @@
   function renderStep(item, s, i, issues) {
     const picked = state.picked.has(s.id);
     const level = S.worstLevel(issues);
-    const row = h('div', { class: `step ${s.type}${picked ? ' picked' : ''}${S.stepTodos(s).length ? ' todo' : ''}`, 'data-id': s.id });
+    const row = h('div', { class: `step ${s.type}${picked ? ' picked' : ''}${S.stepTodos(s).length ? ' todo' : ''}${lacks(s, 'action') ? ' no-action' : ''}${lacks(s, 'expected') ? ' no-expected' : ''}`, 'data-id': s.id });
 
     const gutter = h('div', { class: 'gutter' },
       h('span', { class: `dot ${level === 'ok' || level === 'info' ? '' : level}`, title: issues.map(x => x.msg).join('\n') || null }),
@@ -2136,8 +2156,9 @@
           b ? expandBtn(open, 'the block’s steps') : null,
           icon('block'),
           trigger,
+          b && !open ? h('span', { class: 'ref-gist', title: b.steps.map(o => oneLine(o.action)).join('\n') }, b.steps.map(o => oneLine(o.action)).filter(Boolean).join(', ')) : null,
           b ? h('span', { class: 'ref-count' }, plural(b.steps.length, 'step')) : null,
-          b ? iconBtn('pencil', 'Edit this block', () => openBlockFrom(b.id, item, s.id)) : null));
+          b ? h('button', { class: 'link ref-edit', type: 'button', title: 'Edit this block', onclick: () => openBlockFrom(b.id, item, s.id) }, 'Edit') : null));
       if (b && open) sub = h('div', { class: 'sub' }, b.steps.length
         ? b.steps.map((bs, j) => subRow(`${i + 1}.${j + 1}`, bs.action, bs.expected))
         : h('div', { class: 'subrow' }, h('span', {}), h('span', { class: 'none' }, 'This block has no steps yet.')));
@@ -2179,11 +2200,12 @@
         if (a >= 0 && z >= a && z < i) sub = h('div', { class: 'sub' }, expandRange(item, a, z));
       }
     } else {
-      left = stepArea(item, s, i, 'action', 'Action');
-      right = stepArea(item, s, i, 'expected', 'Expected result');
+      left = stepArea(item, s, i, 'action', 'Add an action');
+      right = stepArea(item, s, i, 'expected', 'Add an expected result');
     }
 
-    row.append(...[gutter, left, right, tools].filter(Boolean));
+    if (right) right.classList.add('expected');
+    row.append(...[gutter, left, right, h('span', { class: 'ado-n' }), tools].filter(Boolean));
     if (sub) row.append(sub);
 
     row.addEventListener('dragover', e => {
@@ -2216,7 +2238,8 @@
     return h('div', { class: 'subrow' },
       h('span', { class: 'n' }, n),
       action ? richText(action) : h('span', { class: 'none' }, 'No action'),
-      expected ? richText(expected) : h('span', { class: 'none' }, '—'));
+      expected ? richText(expected, 'span', { class: 'exp' }) : h('span', { class: 'none exp' }, 'No expected result'),
+      h('span', { class: 'ado-n' }));
   }
 
   function expandRange(item, a, z) {
@@ -2573,7 +2596,6 @@
     c.suite = suiteInput.value.trim();
     c.steps = [S.newStep('action', new Set())];
     P().cases[id] = c;
-    state.freshItem = id;
     touch(c);
     select({ kind: 'case', id });
     focusStep(c.steps[0].id);
@@ -2590,7 +2612,6 @@
     const id = S.uniqueSlug(r.text, usedIds(P().blocks));
     const b = { kind: 'block', id, title: r.text.trim(), description: '', steps: [S.newStep('action', new Set())] };
     P().blocks[id] = b;
-    state.freshItem = id;
     touch(b);
     select({ kind: 'block', id });
     focusStep(b.steps[0].id);
@@ -2755,7 +2776,7 @@
         return toast(`Linked “${name(o)}” to ADO #${id}.`);
       }
       if (currentItem() === o) {
-        const input = $('#main [data-key="ado_id"]');
+        const input = $('#panel [data-key="ado_id"]');
         if (input) input.value = id;
       }
       refreshAdoStatus(o);
@@ -2922,11 +2943,14 @@
     const cov = S.coverage(P());
     const reqs = Object.keys(cov).sort((a, b) => (+a - +b) || a.localeCompare(b));
     const unlinked = sortedCases().filter(c => !c.tests.length);
-    const caseChip = c => h('button', { class: 'chip plain', type: 'button', style: 'cursor:pointer', onclick: () => select({ kind: 'case', id: c.id }) },
-      h('span', { class: `dot ${S.worstLevel(lintOf(c))}`, style: 'margin-right:6px' }), clip(c.title || 'Untitled', 46));
+    const caseRow = c => h('li', {}, h('button', { class: 'cov-case', type: 'button', onclick: () => select({ kind: 'case', id: c.id }) },
+      stateIcon(c.state), h('span', { class: 't' }, c.title || 'Untitled test case'), problemMark(c)));
+    const linked = sortedCases().length - unlinked.length;
     return h('div', { class: 'doc' },
       h('h1', { class: 'page-title' }, 'Requirements coverage'),
-      h('p', { class: 'help' }, 'Which ADO requirements your test cases cover, from each case’s “Covers requirements” links. Add those on the Links tab of a test case.'),
+      h('p', { class: 'page-lead' }, reqs.length
+        ? `${plural(reqs.length, 'requirement')} covered by ${plural(linked, 'test case')}. A requirement is ready once all of its test cases are.`
+        : 'No test case is linked to a requirement yet. Add requirements on the Details tab of a test case, and they’ll be listed here.'),
       reqs.length
         ? h('table', { class: 'cov' },
             h('thead', {}, h('tr', {}, h('th', {}, 'Requirement'), h('th', {}, 'Test cases'), h('th', {}, 'Ready'))),
@@ -2935,13 +2959,13 @@
               const ready = cov[r].filter(c => c.state === 'Ready').length;
               return h('tr', {},
                 h('td', { class: 'req' }, url ? h('a', { href: url, target: '_blank', rel: 'noopener', class: 'link' }, `#${r}`) : `#${r}`),
-                h('td', {}, h('div', { class: 'chips' }, cov[r].map(caseChip))),
-                h('td', { class: 'count' }, `${ready} of ${cov[r].length}`));
+                h('td', {}, h('ul', { class: 'cov-cases' }, cov[r].map(caseRow))),
+                h('td', { class: `cov-ready${ready === cov[r].length ? ' all' : ''}` }, `${ready} of ${cov[r].length}`));
             })))
-        : h('p', {}, 'No test cases are linked to requirements yet.'),
+        : null,
       unlinked.length ? [
-        h('h2', { class: 'page-sub' }, `Not linked to a requirement · ${unlinked.length}`),
-        h('div', { class: 'chips' }, unlinked.map(caseChip)),
+        h('h2', { class: 'page-sub' }, 'Not linked to a requirement'),
+        h('ul', { class: 'cov-cases' }, unlinked.map(caseRow)),
       ] : null);
   }
 
@@ -2949,11 +2973,11 @@
 
   function panelTabs(item) {
     if (!item) return [];
-    return item.kind === 'case' ? [['links', 'Links', 'link'], ['checks', 'Checks', 'checks'], ['export', 'Preview', 'eye']] : [['links', 'Used by', 'link'], ['checks', 'Checks', 'checks']];
+    return item.kind === 'case' ? [['details', 'Details', 'menu'], ['checks', 'Checks', 'checks'], ['export', 'Preview', 'eye']] : [['details', 'Used by', 'link'], ['checks', 'Checks', 'checks']];
   }
   function panelTab(item) {
     const tabs = panelTabs(item);
-    return tabs.some(t => t[0] === state.tab) ? state.tab : 'links';
+    return tabs.some(t => t[0] === state.tab) ? state.tab : 'details';
   }
 
   // The button at the end of the tab row: hide the docked panel, or keep or close the slid-out one.
@@ -2970,23 +2994,31 @@
     if (!item) return panel.replaceChildren(h('div', { class: 'tabs' }, h('span', { class: 'tabs-title' }, 'Checks'), panelEdgeButton()), renderProjectChecks());
     const tabs = panelTabs(item);
     const tab = panelTab(item);
-    const issues = lintOf(item).filter(i => i.level !== 'info');
-    const lvl = S.worstLevel(issues);
     const scroll = panel.scrollTop;
     const active = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     panel.replaceChildren(
       h('div', { class: 'tabs' },
-        h('div', { class: 'tablist', role: 'tablist', 'aria-label': 'Details' }, tabs.map(([k, label]) => h('button', {
-          class: 'tab', type: 'button', role: 'tab', id: `tab-${k}`, 'aria-selected': k === tab ? 'true' : 'false', 'aria-controls': 'panel-body',
-          onclick() { state.tab = k; LS.set('sw.tab', k); renderPanel(); },
-        }, label, k === 'checks' && issues.length ? h('span', { class: `n ${lvl}` }, issues.length) : null))),
+        h('div', { class: 'tablist', role: 'tablist', 'aria-label': 'Details' }),
         panelEdgeButton()),
       h('div', { class: 'pbody', role: 'tabpanel', id: 'panel-body', 'aria-labelledby': `tab-${tab}` },
-        tab === 'links' ? (item.kind === 'case' ? renderLinks(item) : renderUsedBy(item))
+        tab === 'details' ? (item.kind === 'case' ? renderDetails(item) : renderUsedBy(item))
           : tab === 'checks' ? renderChecks(item)
             : renderExport(item)));
+    renderTabs();
     panel.scrollTop = scroll;
     if (active) panel.querySelector(`[data-key="${CSS.escape(active)}"]`)?.focus();
+  }
+
+  // The tabs on their own, so the Checks count can follow what you type on the Details tab.
+  function renderTabs() {
+    const item = currentItem(), list = $('#panel .tablist');
+    if (!item || !list) return;
+    const tab = panelTab(item);
+    const issues = lintOf(item).filter(i => i.level !== 'info');
+    list.replaceChildren(...panelTabs(item).map(([k, label]) => h('button', {
+      class: 'tab', type: 'button', role: 'tab', id: `tab-${k}`, 'aria-selected': k === tab ? 'true' : 'false', 'aria-controls': 'panel-body',
+      onclick() { state.tab = k; LS.set('sw.tab', k); renderPanel(); $(`#tab-${k}`)?.focus(); },
+    }, label, k === 'checks' && issues.length ? h('span', { class: `n ${S.worstLevel(issues)}` }, issues.length) : null)));
   }
 
   // Stands in for the hidden panel: one button per tab, with the Checks count.
@@ -3002,6 +3034,30 @@
       'aria-controls': 'panel', 'aria-expanded': String(open && (item ? panelTab(item) : 'checks') === k),
       onclick: () => openPanelAt(k),
     }, icon(ic), k === 'checks' && issues.length ? h('span', { class: `n ${S.worstLevel(issues)}`, 'aria-hidden': 'true' }, issues.length) : null)));
+  }
+
+  // Everything about a case besides its text and steps: its fields, then what it's linked to.
+  function renderDetails(c) {
+    const suites = [...new Set(Object.values(P().cases).map(o => o.suite).filter(Boolean))].sort();
+    return [
+      h('div', { class: 'props' },
+        field('State', selectEl(c, 'state', S.STATES.map(s => [s, s]))),
+        field('Priority', selectEl(c, 'priority', [['1', '1 (highest)'], ['2', '2'], ['3', '3'], ['4', '4 (lowest)']])),
+        field('Suite', input(c, 'suite', { list: 'suite-list', placeholder: 'e.g. Expenses / Approvals' })),
+        h('datalist', { id: 'suite-list' }, suites.map(s => h('option', { value: s }))),
+        field('Area path', input(c, 'area', { placeholder: 'Project\\Area' })),
+        field('Assigned to', input(c, 'assigned', { placeholder: 'Name or email' })),
+        field('Tags', h('input', {
+          class: 'field', value: c.tags.join(', '), placeholder: 'Separate with commas', 'data-key': 'tags',
+          oninput(e) { c.tags = e.target.value.split(/[,;]/).map(t => t.trim()).filter(Boolean); touch(c); },
+        })),
+        field('ADO ID', h('input', {
+          class: 'field', value: c.ado_id || '', inputmode: 'numeric', placeholder: 'Added once it’s in ADO', 'data-key': 'ado_id',
+          oninput(e) { c.ado_id = e.target.value.trim().replace(/^#/, ''); touch(c); refreshAdoStatus(c); },
+        })),
+        h('div', { class: 'prop' }, h('span', { class: 'lbl' }, 'File'), h('span', { class: 'path', title: 'File name in your folder' }, `cases/${c.id}.md`))),
+      renderLinks(c),
+    ];
   }
 
   function renderLinks(c) {
@@ -3023,7 +3079,7 @@
     return [
       h('div', { class: 'psec' },
         h('h3', {}, 'Covers requirements'),
-        h('p', { class: 'help' }, 'ADO user stories or requirements this case tests (a “Tests” link in ADO).'),
+        c.tests.length ? null : h('p', { class: 'help' }, 'Add the ADO user stories or requirements this case tests.'),
         c.tests.length ? h('div', { class: 'chips' }, c.tests.map(t => {
           const url = adoUrl(t);
           return h('span', { class: 'chip' }, url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, `#${t}`) : `#${t}`,
@@ -3034,13 +3090,12 @@
           h('button', { class: 'link', type: 'button', onclick: settingsDialog }, 'Add your ADO project URL'), ' to make these clickable.') : null),
 
       h('div', { class: 'psec' },
-        h('h3', {}, 'Related test cases'),
-        h('p', { class: 'help' }, 'Shown on both cases. Kept in Stepwise; ADO imports don’t carry these links.'),
+        h('h3', { title: 'Shown on both cases. Kept in Stepwise: ADO’s imports don’t carry these links.' }, 'Related test cases'),
         related.map(id => {
           const o = P().cases[id];
           const oneWay = o && !c.related.includes(id);
           return h('div', { class: 'lrow' },
-            h('span', { class: `dot ${o ? S.worstLevel(lintOf(o)) : 'error'}` }),
+            o ? stateIcon(o.state) : h('span', { class: 'mark error' }, icon('alert')),
             o ? h('button', { class: 'link t', type: 'button', onclick: () => select({ kind: 'case', id }) }, o.title || 'Untitled')
               : h('span', { class: 't' }, `${id} (missing)`),
             oneWay ? h('button', { class: 'btn small', type: 'button', title: 'Only the other case links here', onclick() { setRelated(c, o, true); renderPanel(); } }, 'Link back') : null,
@@ -3055,10 +3110,9 @@
         }, h('option', { value: '' }, 'Link a related test case…'), others.map(o => h('option', { value: o.id }, clip(o.title || o.id, 60)))) : null),
 
       sameReq.length ? h('div', { class: 'psec' },
-        h('h3', {}, 'Same requirement'),
-        h('p', { class: 'help' }, 'Other cases that cover the same requirement.'),
+        h('h3', {}, 'Cover the same requirement'),
         sameReq.map(o => h('div', { class: 'lrow' },
-          h('span', { class: `dot ${S.worstLevel(lintOf(o))}` }),
+          stateIcon(o.state),
           h('button', { class: 'link t', type: 'button', onclick: () => select({ kind: 'case', id: o.id }) }, o.title || 'Untitled'),
           h('button', { class: 'btn small', type: 'button', onclick() { setRelated(c, o, true); renderPanel(); } }, 'Relate')))) : null,
 
@@ -3076,9 +3130,10 @@
       h('h3', {}, `Used by ${plural(users.length, 'test case')}`),
       h('p', { class: 'help' }, 'Changing this block changes all of these.'),
       users.map(c => h('div', { class: 'lrow' },
-        h('span', { class: `dot ${S.worstLevel(lintOf(c))}` }),
+        stateIcon(c.state),
         h('button', { class: 'link t', type: 'button', onclick: () => select({ kind: 'case', id: c.id }) }, c.title || 'Untitled'))),
-      !users.length ? h('p', { class: 'help' }, 'Not used yet. In a test case, choose “Use block” to add it.') : null);
+      !users.length ? h('p', { class: 'help' }, 'Not used yet. In a test case, choose “Use block” to add it.') : null,
+      h('div', { class: 'props used-file' }, h('div', { class: 'prop' }, h('span', { class: 'lbl' }, 'File'), h('span', { class: 'path', title: 'File name in your folder' }, `blocks/${b.id}.md`))));
   }
 
   function renderChecks(item) {
@@ -3094,7 +3149,7 @@
           h('button', {
             class: `issue ${i.level === 'info' ? 'info' : ''}`, type: 'button',
             onclick: () => i.step && jumpToStep(i.step),
-          }, h('span', { class: `dot ${i.level === 'info' ? '' : i.level}` }), h('span', {}, i.msg)))))),
+          }, i.level === 'info' ? h('span', { class: 'dot' }) : h('span', { class: `mark ${i.level}` }, icon('alert')), h('span', {}, i.msg)))))),
       renderProjectChecks(item),
     ];
   }
@@ -3104,11 +3159,11 @@
     return h('div', { class: 'psec', style: except ? null : 'padding:16px' },
       h('h3', {}, 'Rest of the project'),
       rows.length ? rows.map(({ item, issues }) => h('div', { class: 'lrow' },
-        h('span', { class: `dot ${S.worstLevel(issues)}` }),
+        h('span', { class: `mark ${S.worstLevel(issues)}` }, icon('alert')),
         h('button', { class: 'link t', type: 'button', onclick: () => select({ kind: item.kind, id: item.id }) }, item.title || 'Untitled'),
         h('span', { class: 'count' }, issues.length)))
         : h('p', { class: 'allgood' }, icon('check'), 'Nothing else to fix'),
-      h('p', { class: 'help', style: 'margin-top:14px' }, 'These checks catch structural problems. For a review of the content itself, ask your AI assistant.'),
+      h('p', { class: 'help checks-note' }, 'These checks catch structural problems. For a review of the content itself, ask your AI assistant.'),
       except && except.kind === 'case' ? h('button', {
         class: 'btn small', type: 'button', onclick: () => reviewCase(except),
       }, icon('sparkle'), 'Review this case with AI') : null);
@@ -3124,11 +3179,17 @@
     row.querySelector('.rich, .pick')?.focus({ preventScroll: true });
   }
 
-  function seg(key, options, onchange, vertical) {
-    return h('div', { class: vertical ? 'seg vertical' : 'seg', role: 'radiogroup' }, options.map(([v, label]) => h('button', {
+  function seg(key, options, onchange) {
+    return h('div', { class: 'seg', role: 'radiogroup' }, options.map(([v, label]) => h('button', {
       type: 'button', role: 'radio', 'aria-checked': state.exportOpts[key] === v ? 'true' : 'false',
       onclick() { state.exportOpts[key] = v; LS.set('sw.export', state.exportOpts); onchange(); },
     }, label)));
+  }
+  function optSelect(key, options, onchange) {
+    return h('select', {
+      class: 'field', 'data-key': `opt-${key}`,
+      onchange(e) { state.exportOpts[key] = e.target.value; LS.set('sw.export', state.exportOpts); onchange(); },
+    }, options.map(([v, label]) => h('option', { value: v, selected: state.exportOpts[key] === v }, label)));
   }
 
   // The cells you fill in on an ADO Test Case work item, in order.
@@ -3317,7 +3378,7 @@
     // Mark the row the next cell comes from.
     const src = !next ? null
       : next.key === 'title' ? main.querySelector('.title-input')
-        : next.key === 'desc' ? main.querySelector('.case-summary')
+        : next.key === 'desc' ? main.querySelector('.notes')
           : next.src && main.querySelector(`.step[data-id="${CSS.escape(next.src)}"]`);
     if (src) {
       src.classList.add('copysrc');
@@ -3362,9 +3423,10 @@
     return [
       h('div', { class: 'psec' },
         h('h3', {}, 'What ADO receives'),
-        h('p', { class: 'help' }, 'Steps are numbered the way ADO will number them, so “Repeat steps” stays correct. Send to ADO, copy mode and CSV all send this.'),
-        hasBlocks ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Blocks'), seg('blocks', [['inline', 'Write the steps out every time'], ['once', 'Write them out once, then “Repeat steps”'], ['name', 'One step naming the block']], refresh, true)) : null,
-        hasRepeats ? h('div', { class: 'opt' }, h('span', { class: 'lbl' }, 'Repeats'), seg('repeats', [['text', 'Say “Repeat steps 3–6”'], ['inline', 'Write the steps out again']], refresh)) : null,
+        h('p', { class: 'help' }, 'Every way of sending uses this, with ADO’s step numbers. Click a cell to copy it.'),
+        hasBlocks || hasRepeats ? h('div', { class: 'props' },
+          hasBlocks ? field('Blocks', optSelect('blocks', [['inline', 'Written out every time'], ['once', 'Written out once, then “Repeat steps”'], ['name', 'One step naming the block']], refresh)) : null,
+          hasRepeats ? field('Repeats', optSelect('repeats', [['text', 'Say “Repeat steps 3–6”'], ['inline', 'Written out again']], refresh)) : null) : null,
         h('table', { class: 'preview' },
           h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Step action'), h('th', {}, 'Expected result'))),
           h('tbody', {},
@@ -3374,7 +3436,7 @@
               h('td', {}, copyCell(`a${i}`, r.action, `step ${i + 1} action`)),
               h('td', {}, copyCell(`e${i}`, r.expected, `step ${i + 1} expected result`)))),
             indexOf('desc') >= 0 ? h('tr', {}, h('td', { class: 'n' }, 'D'), h('td', { colspan: 2 }, copyCell('desc', seq[indexOf('desc')].text, 'description'))) : null)),
-        h('div', { class: 'legend' }, h('span', {}, 'Click any cell to copy it.'), hasBlocks && h('span', { class: 'b' }, h('b', {}, '#'), ' from a block'), hasRepeats && h('span', { class: 'r' }, h('b', {}, '#'), ' repeat')),
+        hasBlocks || hasRepeats ? h('div', { class: 'legend' }, hasBlocks && h('span', { class: 'b' }, icon('block'), 'From a block'), hasRepeats && h('span', { class: 'r' }, icon('repeat'), 'Repeated')) : null,
         state.copyFlash && !state.copyMode ? h('p', { class: 'cn-done', role: 'status' }, state.copyFlash) : null),
       h('details', { class: 'bulk' },
         h('summary', {}, 'With Test Plans access'),
@@ -3784,7 +3846,7 @@
 
   // ---------- dialogs ----------
 
-  function ask({ title, body, input, extra, buttons, validate }) {
+  function ask({ title, body, input, extra, buttons, validate, cls = '' }) {
     return new Promise(resolve => {
       const d = $('#dialog');
       let inp = null;
@@ -3798,13 +3860,13 @@
       if (input) inp = h('input', { class: 'field', value: input.value || '', placeholder: input.placeholder || '' });
       const primary = buttons.find(b => b.primary);
       const form = h('form', {
-        class: 'dlg', onsubmit(e) { e.preventDefault(); if (primary && (!validate || validate(inp ? inp.value : ''))) finish(primary.value); },
+        class: `dlg ${cls}`, onsubmit(e) { e.preventDefault(); if (primary && (!validate || validate(inp ? inp.value : ''))) finish(primary.value); },
       },
         h('h2', {}, title),
         body ? (typeof body === 'string' ? h('p', {}, body) : body) : null,
         inp, extra || null,
         h('div', { class: 'dlg-actions' }, buttons.map(b => h('button', {
-          class: b.primary ? 'btn primary' : 'btn', type: b.primary ? 'submit' : 'button',
+          class: `btn ${b.primary ? 'primary' : b.cls || ''}`, type: b.primary ? 'submit' : 'button',
           onclick: b.primary ? null : b.run || (() => finish(b.value ?? null)),
         }, b.label))));
       d.replaceChildren(form);
@@ -4023,7 +4085,7 @@
     const browsers = await loadBrowsers();
     const url = h('input', { class: 'field', value: P().settings.adoBaseUrl || '', placeholder: ADO_PLACEHOLDER, 'aria-label': 'ADO project URL' });
     const buttons = [{ label: 'Cancel' }, { label: 'Save', value: 'ok', primary: true }];
-    if (state.mode === 'demo') buttons.unshift({ label: 'Reset demo data', value: 'reset' });
+    if (state.mode === 'demo') buttons.unshift({ label: 'Reset demo data', value: 'reset', cls: 'ghost apart' });
     const addFiles = state.mode === 'folder' ? h('p', { class: 'help' },
       h('button', {
         class: 'link', type: 'button',
@@ -4049,18 +4111,20 @@
     let toSetup = false;
     const r = await ask({
       title: 'Settings',
-      body: h('div', {}, h('p', {}, 'Your Azure DevOps project URL. Used to make work item IDs clickable and to open ADO from Send to ADO. Saved in stepwise.json.'), addFiles),
-      extra: [h('span', { class: 'lbl' }, 'ADO project URL'), url,
+      cls: 'settings',
+      extra: [h('h3', {}, 'Azure DevOps'),
+        h('label', { class: 'set' }, h('span', { class: 'lbl' }, 'ADO project URL'), url),
+        h('p', { class: 'help' }, 'Makes work item IDs clickable, and is where Send to ADO opens. Saved in the folder’s stepwise.json, so teammates share it.'),
         h('div', { class: 'two-up' },
           h('label', {}, h('span', { class: 'lbl' }, 'Open ADO in'), browser),
           h('label', {}, h('span', { class: 'lbl' }, 'Send to ADO uses'), sendWith)),
-        h('label', { class: 'check', style: 'margin:12px 0 4px' }, autoFill,
+        h('label', { class: 'check' }, autoFill,
           h('span', {}, 'Fill the new Test Case as soon as it opens', h('span', { class: 'check-sub' }, 'Off: the page waits for a click on Fill from Stepwise. Updates always wait for your click.'))),
-        h('p', { class: 'help', style: 'margin-top:6px' },
-          h('button', { class: 'link', type: 'button', onclick() { toSetup = true; $('#dialog').close(); } }, 'Browser connection…'),
-          ` ${conn.text}.`),
-        h('span', { class: 'lbl', style: 'margin-top:14px' }, 'AI assistant'), ai,
-        h('p', { class: 'help', style: 'margin-top:6px' }, 'Work with AI opens your folder in this app. These three are saved in Stepwise’s own settings, not in your folder.')],
+        h('p', { class: 'set-line' }, h('span', { class: `dot ${conn.ok ? 'on' : ''}` }), conn.text,
+          h('button', { class: 'link', type: 'button', onclick() { toSetup = true; $('#dialog').close(); } }, 'Browser connection…')),
+        h('h3', {}, 'AI assistant'),
+        h('label', { class: 'set' }, h('span', { class: 'lbl' }, 'Work with AI opens'), ai),
+        addFiles],
       buttons,
     });
     if (toSetup) return setupDialog();
@@ -4171,7 +4235,7 @@
   // Without the popover API, close the folder menu and the shortcuts on a click elsewhere or Escape.
   if (!hasPopover) {
     document.addEventListener('pointerdown', e => {
-      if (menuOpen() && !e.target.closest('#switcher, #top .proj')) setMenu(false);
+      if (menuOpen() && !e.target.closest('#switcher, .proj')) setMenu(false);
       if (keysOpen() && !e.target.closest('#keys, #main .keys-btn')) setKeys(false);
     });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen()) setMenu(false); });
