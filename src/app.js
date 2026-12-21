@@ -185,17 +185,16 @@
 
   // ---------- the direct connection with the browser extension ----------
   // Connect tells Chrome and Edge that the Stepwise extension may start Stepwise's helper, which
-  // passes each message to this window as a "bridge-request" (answered in answerBridge). Windows
-  // comes later: there, and when you choose it, the extension works with copy and paste instead.
+  // passes each message to this window as a "bridge-request" (answered in answerBridge). When you
+  // choose it, or the connection isn't available, the extension works with copy and paste instead.
 
   const DIRECT_IDS = ['edge', 'chrome'];
-  const isWindows = /Win/i.test(navigator.platform);
   async function loadConnection() {
     const list = await invoke('connection_status').catch(() => []);
     state.conn = Array.isArray(list) ? list : [];
     return state.conn;
   }
-  const directAvailable = () => !isWindows && !!state.conn && state.conn.some(b => b.available !== false);
+  const directAvailable = () => !!state.conn && state.conn.some(b => b.available !== false);
   const connectedBrowsers = () => (directAvailable() ? state.conn.filter(b => b.connected && b.available !== false) : []);
   // Send to ADO and Get from ADO go over the connection unless you chose copy and paste.
   const directActive = () => state.settings.send_with !== 'clipboard' && connectedBrowsers().length > 0;
@@ -233,7 +232,7 @@
   }
   // The connection in a few words, for Settings and the top of the connection box.
   function connSummary() {
-    if (!directAvailable()) return { ok: !!state.extCheck, text: isWindows ? 'Copy and paste with the extension' : 'Not connected' };
+    if (!directAvailable()) return { ok: !!state.extCheck, text: 'Not connected' };
     if (state.settings.send_with === 'clipboard') return { ok: false, text: 'Using copy and paste with the extension' };
     const on = connectedBrowsers();
     if (!on.length) return { ok: false, text: 'Not connected' };
@@ -3401,7 +3400,7 @@
   // With the browser extension, connected: Stepwise opens the page (the linked work item, or a new
   // Test Case with its fields filled in from the address) with a one-time ticket on the address;
   // the extension there takes the ticket, gets the case and fills it in, and the ADO ID comes back
-  // by itself after Save. With copy and paste (not connected, Windows, or chosen): Stepwise copies
+  // by itself after Save. With copy and paste (not connected, or chosen): Stepwise copies
   // the case and ⌘V on the page fills it in. Cell by cell: copy mode. Stepwise can't see the
   // browser, so it asks once which.
 
@@ -3562,7 +3561,7 @@
 
   // Connect Stepwise to your browser: the project's ADO address, Connect for Chrome and Edge, which
   // browser ADO opens in, a check that the extension answers, and where to get the extension. With
-  // copy and paste (Windows for now, or chosen) the check is the clipboard round trip instead, and
+  // copy and paste (chosen, or no connection) the check is the clipboard round trip instead, and
   // its answer pasted here lands through setupView.checked (see the paste handler).
   let setupView = null;
   const extensionStatus = () => {
@@ -3629,8 +3628,7 @@
     function renderConn() {
       if (!directAvailable()) {
         conn.replaceChildren(
-          h('p', {}, isWindows ? 'On Windows the direct connection comes in a later version of Stepwise. Until then Send to ADO copies the case, and you press Ctrl+V on the ADO page for the extension to fill it in.'
-            : 'Stepwise can’t connect to browsers in this version.'),
+          h('p', {}, 'Stepwise can’t connect to browsers in this version.'),
           state.settings.send_with === 'clipboard' ? h('p', { class: 'help' }, 'Send to ADO uses copy and paste with the extension.')
             : h('button', { class: 'btn small', type: 'button', onclick: useClipboard }, 'Use copy and paste with the extension'));
         return;
@@ -4038,8 +4036,8 @@
     const ai = assistantSelect();
     const browser = browserSelect(browsers);
     await loadConnection();
-    // "With copy and paste" only shows once it's been needed or chosen (or on Windows, where it's the way for now).
-    const offerClipboard = state.settings.send_with === 'clipboard' || isWindows || LS.get('sw.clipboardSeen', false);
+    // "With copy and paste" only shows once it's been needed or chosen.
+    const offerClipboard = state.settings.send_with === 'clipboard' || LS.get('sw.clipboardSeen', false);
     const sendWith = h('select', { class: 'field', 'aria-label': 'Send to ADO uses' },
       state.settings.send_with ? null : h('option', { value: '' }, 'Ask the first time'),
       h('option', { value: 'extension' }, 'Browser extension'),

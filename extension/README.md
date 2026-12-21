@@ -5,8 +5,8 @@ and reading ADO's own Test Case form. It talks to the Stepwise app directly on y
 never calls ADO's API, holds no access token, makes no network calls of its own, and never presses
 Save: you check the form and save it yourself.
 
-For now: **Chrome and Edge**, on **macOS and Linux**. On Windows, and wherever an organisation
-doesn't allow extensions to talk to apps, it falls back to copy and paste.
+For now: **Chrome and Edge**, on **macOS, Windows and Linux**. Wherever an organisation doesn't
+allow extensions to talk to apps, it falls back to copy and paste.
 
 ## Install (until it's in the browser stores)
 
@@ -41,13 +41,20 @@ earlier copy without that key, remove it and load this one.
 ```
 content.js / popup.js ─runtime message→ background.js ─sendNativeMessage→ the browser starts
 `Stepwise chrome-extension://liochappfbcomaolgaikonipjoihojej/` (helper mode, src-tauri/src/bridge.rs)
-─one message→ the running Stepwise, over a private socket in its settings folder (mode 0600)
+─one message→ the running Stepwise, over a private socket in its settings folder (mode 0600),
+or on Windows a private named pipe
 ─→ Stepwise's window answers ─→ back the same way
 ```
 
 - **Connect** writes `io.github.webbontheweb.stepwise.json` into Chrome's and Edge's
   `NativeMessagingHosts` folders for this user. It names the Stepwise executable and allows only
   this extension's ID. The browser enforces that; the helper checks it again.
+- On Windows, browsers find that file through the registry instead: Connect writes it to
+  `%APPDATA%\io.github.webbontheweb.stepwise\browsers\` and points
+  `HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\io.github.webbontheweb.stepwise`
+  (and Edge's `Software\Microsoft\Edge\…`) at it. The pipe refuses remote clients and anyone but
+  this user, and its name is random and saved in `bridge.pipe` in the settings folder, so another
+  account can't guess it.
 - Nothing listens on the network. The helper refuses other extensions, caps message sizes, and
   times out; Stepwise answers six kinds of message (`hello`, `take-ticket`, `open-case`, `saved`,
   `ado-case`, `status`) and checks every one like a paste: shapes, file names, IDs, and HTML rebuilt
@@ -75,13 +82,13 @@ content.js / popup.js ─runtime message→ background.js ─sendNativeMessage�
   ADO noticing; fill, save (the page moves to `/_workitems/edit/<id>` without reloading), and
   update (rewrite, empty, add and delete steps through the grid's own commands).
 
-Not checked yet: Chrome (only Edge so far), Linux, a work item opened as a dialog from a board, and
-shared steps and read-only forms (both are refused, but spotting shared-step rows is a guess).
+Not checked yet: Chrome (only Edge so far), Linux, Windows (it builds and type-checks, but hasn't
+been run there), a work item opened as a dialog from a board, and shared steps and read-only forms
+(both are refused, but spotting shared-step rows is a guess).
 
 ## Not done
 
-- Windows (a named pipe instead of the socket, and registry entries instead of files); Arc, Brave,
-  Vivaldi, Firefox, Safari.
+- Arc, Brave, Vivaldi, Firefox, Safari.
 - Tags, area, priority and assigned to on **updates** (new cases get them from the page address).
 - "Changed in both places" warnings; shared steps as Stepwise blocks; parameters and attachments.
 - Store packaging (the store will give the extension its permanent ID, which Connect must then also

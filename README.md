@@ -80,7 +80,8 @@ This repository contains only the app and fictional demo data. Your test cases n
   in your browser only when you click them, using the project URL you set. Work with AI opens your
   own Claude or Codex app, which talks to Anthropic or OpenAI as it always does.
 - **The browser extension talks to Stepwise on your computer only**, through the browser and a
-  private file in Stepwise's settings folder that only your user account can open. Nothing listens
+  private file in Stepwise's settings folder that only your user account can open (on Windows, a
+  private pipe that refuses connections from other accounts and other computers). Nothing listens
   on the network. The extension never calls ADO's API, holds no token, and never presses Save.
 - **Demo data** (`src/sample.js`) is a made-up expense-report app ("Expense Hub").
 
@@ -166,8 +167,9 @@ can't run the extension, so they're marked "cell by cell only".
    has a button that shows you the folder). The browser asks for one extra permission:
    *"Communicate with cooperating native applications"*.
 2. In Stepwise, **Send to ADO ▾ → Browser connection…** → **Connect**. This tells Chrome and Edge
-   that the Stepwise extension, and nothing else, may reach Stepwise on this computer. It needs no
-   admin rights, and **Disconnect** undoes it.
+   that the Stepwise extension, and nothing else, may reach Stepwise on this computer (on Windows,
+   through an entry in your part of the registry). It needs no admin rights, and **Disconnect**
+   undoes it.
 3. **Check the connection** opens your ADO project; the extension says hello and Stepwise shows
    **Connected ✓** with the browser and the extension's version.
 
@@ -176,8 +178,8 @@ extension can ask Stepwise only for the case you're sending, the case and folder
 whether an ADO ID is linked to a case here. Stepwise must be open; if it isn't, the extension's
 popup offers **Open Stepwise**, and an ID saved meanwhile is handed over the next time it's open.
 
-**If your browser can't connect** (some organisations don't allow extensions to talk to apps, and
-the direct connection isn't on Windows yet), the extension uses copy and paste instead: Send to ADO
+**If your browser can't connect** (some organisations don't allow extensions to talk to apps), the
+extension uses copy and paste instead: Send to ADO
 copies the case, you press ⌘V (Ctrl+V) on the Test Case, and after Save you click **Copy ID for
 Stepwise** and press ⌘V in Stepwise. Choose it in Settings (*Browser extension, with copy and
 paste*) or from Browser connection.

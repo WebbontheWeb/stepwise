@@ -158,35 +158,51 @@ pub fn reveal_extension_folder(app: AppHandle) -> Result<(), String> {
 }
 
 // ---------- the direct connection: registering with Chrome and Edge ----------
+//
+// A registration is a small JSON file naming the Stepwise executable and the one extension that
+// may start it. On macOS and Linux the browser finds it in its own NativeMessagingHosts folder.
+// On Windows the browser looks in the registry instead (HKEY_CURRENT_USER, so no admin rights),
+// whose entry points at the file, kept in Stepwise's settings folder.
 
-/// A browser Stepwise can connect to, and where it looks for apps it may talk to (relative to
-/// ~/Library/Application Support on macOS and ~/.config on Linux). Each system reads only its own.
+/// A browser Stepwise can connect to: where it looks for apps it may talk to, relative to
+/// ~/Library/Application Support on macOS, ~/.config on Linux, and HKEY_CURRENT_USER on Windows.
+/// Each system reads only its own.
 #[allow(dead_code)]
 struct Host {
     id: &'static str,
     mac: &'static str,
     linux: &'static str,
+    win: &'static str,
 }
 const HOSTS: &[Host] = &[
-    Host { id: "chrome", mac: "Google/Chrome", linux: "google-chrome" },
-    Host { id: "edge", mac: "Microsoft Edge", linux: "microsoft-edge" },
+    Host { id: "chrome", mac: "Google/Chrome", linux: "google-chrome", win: r"Software\Google\Chrome\NativeMessagingHosts" },
+    Host { id: "edge", mac: "Microsoft Edge", linux: "microsoft-edge", win: r"Software\Microsoft\Edge\NativeMessagingHosts" },
 ];
 
-fn hosts_dir(h: &Host) -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    #[cfg(target_os = "macos")]
-    return Some(home.join("Library/Application Support").join(h.mac).join("NativeMessagingHosts"));
-    #[cfg(all(unix, not(target_os = "macos")))]
-    return Some(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join(h.linux).join("NativeMessagingHosts"));
-    #[allow(unreachable_code)]
+/// Where Stepwise writes the registration file for this browser.
+fn manifest_file(h: &Host) -> Option<PathBuf> {
+    #[cfg(windows)]
+    return Some(crate::bridge::config_dir()?.join("browsers").join(format!("{}.json", h.id)));
+    #[cfg(not(windows))]
     {
-        let _ = (home, h);
-        None
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        #[cfg(target_os = "macos")]
+        let dir = home.join("Library/Application Support").join(h.mac);
+        #[cfg(not(target_os = "macos"))]
+        let dir = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join(h.linux);
+        Some(dir.join("NativeMessagingHosts").join(format!("{}.json", crate::bridge::HOST_NAME)))
     }
 }
-fn manifest_file(h: &Host) -> Option<PathBuf> {
-    Some(hosts_dir(h)?.join(format!("{}.json", crate::bridge::HOST_NAME)))
+
+/// The registration file the browser itself will read, if there is one: on Windows, wherever
+/// the registry entry points.
+fn registration_file(h: &Host) -> Option<PathBuf> {
+    #[cfg(windows)]
+    return registry::get(h);
+    #[cfg(not(windows))]
+    manifest_file(h).filter(|f| f.is_file())
 }
+
 fn manifest(exe: &std::path::Path) -> serde_json::Value {
     serde_json::json!({
         "name": crate::bridge::HOST_NAME,
@@ -198,9 +214,92 @@ fn manifest(exe: &std::path::Path) -> serde_json::Value {
 }
 /// The executable a registration points at, if there is one.
 fn registered(h: &Host) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(manifest_file(h)?).ok()?;
+    let text = std::fs::read_to_string(registration_file(h)?).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if v.get("name")?.as_str()? != crate::bridge::HOST_NAME {
+        return None;
+    }
     v.get("path")?.as_str().map(PathBuf::from)
+}
+
+/// Writes the registration for this browser, pointing at `exe`.
+fn register(h: &Host, exe: &std::path::Path) -> Result<(), String> {
+    let file = manifest_file(h).ok_or("Stepwise couldn't find your settings folder")?;
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&manifest(exe)).map_err(|e| e.to_string())?;
+    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    registry::set(h, &file)?;
+    Ok(())
+}
+
+/// Removes this browser's registration, if it's Stepwise's.
+fn unregister(h: &Host) {
+    #[cfg(windows)]
+    if registered(h).is_some() {
+        registry::delete(h);
+    }
+    if let Some(f) = manifest_file(h) {
+        if std::fs::read_to_string(&f).is_ok_and(|t| t.contains(crate::bridge::HOST_NAME)) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// The registry entry each browser reads: `<host.win>\io.github.webbontheweb.stepwise`, whose
+/// default value is the registration file's path.
+#[cfg(windows)]
+mod registry {
+    use super::Host;
+    use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    };
+
+    fn key(h: &Host) -> Vec<u16> {
+        format!(r"{}\{}", h.win, crate::bridge::HOST_NAME).encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub fn set(h: &Host, file: &Path) -> Result<(), String> {
+        let data: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let mut hk: HKEY = std::ptr::null_mut();
+            let st = RegCreateKeyExW(HKEY_CURRENT_USER, key(h).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+                std::ptr::null(), &mut hk, std::ptr::null_mut());
+            if st != 0 {
+                return Err(std::io::Error::from_raw_os_error(st as i32).to_string());
+            }
+            let st = RegSetValueExW(hk, std::ptr::null(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32);
+            RegCloseKey(hk);
+            if st != 0 {
+                return Err(std::io::Error::from_raw_os_error(st as i32).to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn get(h: &Host) -> Option<PathBuf> {
+        let key = key(h);
+        let mut len = 0u32;
+        unsafe {
+            if RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut len) != 0 {
+                return None;
+            }
+            let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+            if RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) != 0 {
+                return None;
+            }
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Some(PathBuf::from(String::from_utf16(&buf[..n]).ok()?))
+        }
+    }
+
+    pub fn delete(h: &Host) {
+        unsafe {
+            RegDeleteKeyW(HKEY_CURRENT_USER, key(h).as_ptr());
+        }
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -213,7 +312,7 @@ pub struct Connection {
     pub connected: bool,
     /// Registered, but pointing at another copy of Stepwise.
     pub stale: bool,
-    /// The direct connection works on this system (not yet on Windows).
+    /// The direct connection works on this system.
     pub available: bool,
 }
 
@@ -231,29 +330,23 @@ pub fn connection_status() -> Vec<Connection> {
                 installed: locate(known).is_some(),
                 connected: reg.is_some() && reg == exe,
                 stale: reg.is_some() && reg != exe,
-                available: cfg!(unix),
+                available: cfg!(any(unix, windows)),
             }
         })
         .collect()
 }
 
-/// Registers Stepwise with each installed Chrome / Edge. No admin rights: it's a file in the
-/// browser's own folder for this user.
+/// Registers Stepwise with each installed Chrome / Edge. No admin rights: a file in the browser's
+/// own folder for this user, or on Windows a file in Stepwise's settings folder and an entry in
+/// this user's part of the registry.
 #[tauri::command]
 pub fn connect_browsers() -> Result<Vec<Connection>, String> {
-    if !cfg!(unix) {
-        return Err("The direct connection isn't available on Windows yet".into());
-    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     for h in HOSTS {
         let known = KNOWN.iter().find(|k| k.id == h.id).unwrap();
-        if locate(known).is_none() {
-            continue;
+        if locate(known).is_some() {
+            register(h, &exe)?;
         }
-        let file = manifest_file(h).ok_or("no home folder")?;
-        std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-        let text = serde_json::to_string_pretty(&manifest(&exe)).map_err(|e| e.to_string())?;
-        std::fs::write(&file, text).map_err(|e| e.to_string())?;
     }
     Ok(connection_status())
 }
@@ -262,11 +355,7 @@ pub fn connect_browsers() -> Result<Vec<Connection>, String> {
 #[tauri::command]
 pub fn disconnect_browsers() -> Vec<Connection> {
     for h in HOSTS {
-        if let Some(f) = manifest_file(h) {
-            if std::fs::read_to_string(&f).is_ok_and(|t| t.contains(crate::bridge::HOST_NAME)) {
-                let _ = std::fs::remove_file(f);
-            }
-        }
+        unregister(h);
     }
     connection_status()
 }
@@ -277,11 +366,9 @@ pub fn disconnect_browsers() -> Vec<Connection> {
 pub fn repair_connections() {
     let Ok(exe) = std::env::current_exe() else { return };
     for h in HOSTS {
-        if let (Some(file), Some(path)) = (manifest_file(h), registered(h)) {
+        if let Some(path) = registered(h) {
             if path != exe && !path.exists() {
-                if let Ok(text) = serde_json::to_string_pretty(&manifest(&exe)) {
-                    let _ = std::fs::write(file, text);
-                }
+                let _ = register(h, &exe);
             }
         }
     }
