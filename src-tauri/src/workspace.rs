@@ -474,27 +474,80 @@ pub fn remove_file(ws: State<Workspace>, path: String, base: Option<String>) -> 
     })
 }
 
-/// Saves a pasted transcript as `transcripts/<name>.md`, adding -2, -3… rather than replacing a
-/// file that's already there. The window makes `name` from the date and a title. Returns the path.
+/// Saves `text` as `<dir>/<name>.md`, adding -2, -3… rather than replacing a file that's already
+/// there. Returns the path.
+fn save_new(root: &Path, dir: &str, name: &str, text: &str) -> Result<String, String> {
+    if !is_saved_name(name) {
+        return Err(format!("Not a file name Stepwise uses: {name}"));
+    }
+    fs::create_dir_all(resolve(root, dir)?).map_err(err)?;
+    for n in 1..1000 {
+        let rel = if n == 1 { format!("{dir}/{name}.md") } else { format!("{dir}/{name}-{n}.md") };
+        match fs::OpenOptions::new().write(true).create_new(true).open(resolve(root, &rel)?) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes()).map_err(err)?;
+                return Ok(rel);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Err(format!("There are too many files in {dir}/ with that name"))
+}
+
+/// Saves a pasted transcript in transcripts/. The window makes `name` from the date and a title.
 #[tauri::command]
 pub fn save_transcript(ws: State<Workspace>, name: String, text: String) -> Result<String, String> {
-    if !is_transcript_name(&name) {
-        return Err(format!("Not a transcript name: {name}"));
+    ws.with(|o| save_new(&o.root, "transcripts", &name, &text))
+}
+
+/// Saves a finished test run in runs/. The window makes `name` from the time and the case's title.
+#[tauri::command]
+pub fn save_run(ws: State<Workspace>, name: String, text: String) -> Result<String, String> {
+    ws.with(|o| save_new(&o.root, "runs", &name, &text))
+}
+
+fn is_run(rel: &str) -> bool {
+    rel.strip_prefix("runs/").is_some_and(|name| {
+        name.ends_with(".md") && !name.contains(['/', '\\']) && !name.starts_with('.') && !name.chars().any(char::is_control)
+    })
+}
+
+/// The finished runs in runs/ (path -> text). Files that can't be read are left out: a run is a
+/// record to look back at, so one bad file shouldn't get in the way.
+fn read_runs(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if resolve(root, "runs").is_err() {
+        return out;
     }
-    ws.with(|o| {
-        fs::create_dir_all(resolve(&o.root, "transcripts")?).map_err(err)?;
-        for n in 1..1000 {
-            let rel = if n == 1 { format!("transcripts/{name}.md") } else { format!("transcripts/{name}-{n}.md") };
-            match fs::OpenOptions::new().write(true).create_new(true).open(resolve(&o.root, &rel)?) {
-                Ok(mut f) => {
-                    f.write_all(text.as_bytes()).map_err(err)?;
-                    return Ok(rel);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(err(e)),
-            }
+    let Ok(entries) = fs::read_dir(root.join("runs")) else { return out };
+    for entry in entries.flatten() {
+        let rel = format!("runs/{}", entry.file_name().to_string_lossy());
+        // Only real files inside the folder: a symlink could point anywhere.
+        if !is_run(&rel) || !entry.file_type().is_ok_and(|t| t.is_file()) || resolve(root, &rel).is_err() {
+            continue;
         }
-        Err("There are too many transcripts with that name".into())
+        if let Ok(text) = read_lossy(&entry.path()) {
+            out.insert(rel, text);
+        }
+    }
+    out
+}
+
+/// Off the main thread, because a long-lived folder can hold a lot of runs.
+#[tauri::command(async)]
+pub fn load_runs(ws: State<'_, Workspace>) -> Result<BTreeMap<String, String>, String> {
+    Ok(read_runs(&ws.root()?))
+}
+
+#[tauri::command]
+pub fn remove_run(ws: State<Workspace>, path: String) -> Result<(), String> {
+    if !is_run(&path) {
+        return Err(format!("Not a test run: {path}"));
+    }
+    ws.with(|o| match fs::remove_file(resolve(&o.root, &path)?) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(err(e)),
+        _ => Ok(()),
     })
 }
 
@@ -537,7 +590,7 @@ pub fn ignore_transcripts(ws: State<Workspace>) -> Result<(), String> {
     })
 }
 
-fn is_transcript_name(name: &str) -> bool {
+fn is_saved_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 100 && !name.starts_with('-') && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
@@ -617,13 +670,13 @@ mod tests {
     }
 
     #[test]
-    fn transcript_names() {
-        assert!(is_transcript_name("2026-10-17-expense-approval"));
-        assert!(!is_transcript_name(""));
-        assert!(!is_transcript_name("../cases/a"));
-        assert!(!is_transcript_name("a.md"));
-        assert!(!is_transcript_name("-a"));
-        assert!(!is_transcript_name(&"a".repeat(101)));
+    fn saved_names() {
+        assert!(is_saved_name("2026-10-17-expense-approval"));
+        assert!(!is_saved_name(""));
+        assert!(!is_saved_name("../cases/a"));
+        assert!(!is_saved_name("a.md"));
+        assert!(!is_saved_name("-a"));
+        assert!(!is_saved_name(&"a".repeat(101)));
     }
 
     #[test]
@@ -645,6 +698,32 @@ mod tests {
         fs::remove_dir_all(root.join("blocks")).unwrap();
         assert_eq!(subfolder_updates(&root, &mut watched), vec![(root.join("blocks"), true, false)]);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn runs_are_kept_apart_from_other_files() {
+        assert!(is_run("runs/2026-12-21-1405-over-500.md"));
+        for bad in ["cases/a.md", "runs/a.txt", "runs/.a.md", "runs/x/a.md", "runs/../cases/a.md", "runs/..\\cases\\a.md", "runs/"] {
+            assert!(!is_run(bad), "{bad}");
+        }
+        let dir = std::env::temp_dir().join(format!("stepwise-runs-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let root = dunce::canonicalize(&dir).unwrap();
+        assert!(read_runs(&root).is_empty()); // no runs/ yet
+        // A second run in the same minute never replaces the first.
+        assert_eq!(save_new(&root, "runs", "2026-12-21-1405-a", "one").unwrap(), "runs/2026-12-21-1405-a.md");
+        assert_eq!(save_new(&root, "runs", "2026-12-21-1405-a", "two").unwrap(), "runs/2026-12-21-1405-a-2.md");
+        assert!(save_new(&root, "runs", "../cases/a", "x").is_err());
+        fs::write(root.join("runs/notes.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/hosts", root.join("runs/evil.md")).unwrap();
+        let runs = read_runs(&root);
+        assert_eq!(runs.into_iter().collect::<Vec<_>>(), [
+            ("runs/2026-12-21-1405-a-2.md".to_string(), "two".to_string()),
+            ("runs/2026-12-21-1405-a.md".to_string(), "one".to_string()),
+        ]);
+        assert!(!is_managed("runs/2026-12-21-1405-a.md"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

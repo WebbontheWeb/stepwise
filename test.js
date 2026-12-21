@@ -425,3 +425,73 @@ console.log('todos ok');
   assert.deepStrictEqual([c2.title, c2.tags, c2.area, c2.priority], ['Over $500 needs approval', ['expenses'], 'Expense Hub\\Reports', '3']);
   console.log('update from ADO ok');
 }
+
+// test runs: the steps to go through, and the file a finished run is saved as
+{
+  const p = S.createProject();
+  for (const [path, text] of Object.entries(files)) {
+    const id = path.split('/').pop().replace(/\.md$/, '');
+    if (path.startsWith('cases/')) p.cases[id] = S.parseCase(id, text);
+    if (path.startsWith('blocks/')) p.blocks[id] = S.parseBlock(id, text);
+  }
+  const c = p.cases['expense-over-limit-approval'];
+  const steps = S.runSteps(p, c);
+  assert.strictEqual(steps.length, 12);
+  assert.deepStrictEqual(steps[0].group, { kind: 'block', label: 'Log in as an employee', n: 1, of: 2 });
+  assert.strictEqual(steps[5].group, null);
+  // a repeat names the steps it repeats by this run's numbers, and its note isn't said twice
+  assert.deepStrictEqual(steps[8].group, { kind: 'repeat', label: 'steps 3–6 as the manager', n: 1, of: 4 });
+  assert.strictEqual(steps[8].action, steps[2].action);
+  // when a repeat expects something else, the step says which result is for this time
+  assert.strictEqual(steps[11].expected, `This time: ${c.steps[5].expected}\nLast time: ${steps[5].expected}`);
+  assert.ok(steps.every(s => s.result === '' && s.note === ''));
+  // a broken reference still gives a step to look at, and an empty step gives none
+  const odd = S.parseCase('odd', '---\ntitle: Odd\n---\n\n## Steps\n\n1. Use block: Nope\n2. `#em01`\n3. Go `#go01`\n');
+  assert.deepStrictEqual(S.runSteps(p, odd).map(s => [s.action, s.group]), [['[Missing block: Nope]', null], ['Go', null]]);
+
+  const mark = list => list.map(result => ({ result }));
+  assert.strictEqual(S.runOutcome(mark(['passed', 'failed', ''])), 'failed');
+  assert.strictEqual(S.runOutcome(mark(['passed', 'passed'])), 'passed');
+  assert.strictEqual(S.runOutcome(mark(['passed', 'skipped'])), ''); // a person decides
+  assert.strictEqual(S.runOutcome(mark(['passed', ''])), '');
+  assert.strictEqual(S.runOutcome([]), '');
+  assert.deepStrictEqual(S.runCounts(mark(['passed', 'failed', 'skipped', '', ''])), { passed: 1, failed: 1, skipped: 1, left: 2 });
+
+  // everything survives the file, including text that looks like the file's own structure
+  steps[0].result = 'passed';
+  steps[1].result = 'skipped';
+  Object.assign(steps[5], { result: 'failed', action: 'Add a line\n2. not a step\nResult: Passed\n\\Note: kept', expected: 'Banner\nExpected: twice\n\nafter a gap', note: 'Nothing showed\nBlock: x\n## not a heading\n3.' });
+  steps[6].action = '';
+  const run = {
+    case: 'expense-over-limit-approval', title: 'Over $500: needs "approval" # really', ado_id: '42', result: 'failed', environment: 'Build 214, Edge',
+    started: '2026-12-21T14:05:09-05:00', finished: '2026-12-21T14:12:00-05:00', notes: 'First line\n## Steps\nlast', preconditions: '- **qa.employee** exists', steps,
+  };
+  const file = S.writeRun(run);
+  assert.deepStrictEqual(S.parseRun('runs/a.md', file), { path: 'runs/a.md', ...run });
+  assert.strictEqual(S.writeRun(S.parseRun('runs/a.md', file)), file);
+  assert.match(file, /\n1\. Go to the Expense Hub sign-in page\n   Expected: The sign-in page loads\n   Block: Log in as an employee \(1 of 2\)\n   Result: Passed\n2\. /);
+  assert.match(file, /\n   Result: Not run\n/);
+  // a file from somewhere else can't bring in results Stepwise doesn't know
+  const strange = S.parseRun('runs/b.md', '---\ncase: x\nresult: <b>Great</b>\n---\n\n## Steps\n\n1. A\n   Result: maybe\n');
+  assert.deepStrictEqual([strange.result, strange.steps[0].result, strange.started], ['', '', '']);
+  assert.deepStrictEqual(S.parseRun('runs/c.md', 'nonsense').steps, []);
+  assert.strictEqual(S.parseRun('runs/d.md', '---\ncase: x\nstarted: build x=1\n---\n').started, '');
+
+  assert.strictEqual(S.runName(run), '2026-12-21-1405-over-500-needs-approval-really');
+  assert.strictEqual(S.runName({ ...run, title: 'It doesn’t save' }), '2026-12-21-1405-it-doesnt-save');
+  assert.strictEqual(S.runName({ ...run, title: '☂' }), '2026-12-21-1405-run');
+  assert.ok(S.runName({ ...run, title: 'x y '.repeat(60) }).length <= 96); // room for -2, -3…
+  const at = new Date(2026, 11, 21, 14, 5, 9);
+  assert.match(S.localTime(at), /^2026-12-21T14:05:09[+-]\d\d:\d\d$/);
+  assert.strictEqual(new Date(S.localTime(at)).getTime(), at.getTime());
+
+  // the summary for a bug: expected results only where a step failed, and no markup from notes
+  steps[5].note = 'Got <b>nothing</b>';
+  const sum = S.runSummary(run, '21 Dec 2026, 14:05');
+  assert.ok(sum.text.startsWith('Failed: Over $500: needs "approval" # really (ADO #42)\nRun: 21 Dec 2026, 14:05\nEnvironment: Build 214, Edge\nSteps: 1 passed, 1 failed, 1 skipped, 9 not run\nPreconditions: - qa.employee exists\n'));
+  assert.match(sum.text, /\n1\. Go to the Expense Hub sign-in page \[PASSED\]\n2\. .* \[SKIPPED\]\n/);
+  assert.ok(sum.text.includes('\n   What happened: Got <b>nothing</b>\n'));
+  assert.ok(sum.html.includes('<b>What happened:</b> Got &lt;b&gt;nothing&lt;/b&gt;'));
+  assert.ok(sum.html.includes('<strong>qa.employee</strong>'));
+  console.log('test runs ok');
+}

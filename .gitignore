@@ -3,6 +3,7 @@
 /blocks/
 /stepwise.json
 /transcripts/
+/runs/
 *.csv
 
 # OS and editor files

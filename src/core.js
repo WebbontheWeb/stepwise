@@ -897,6 +897,160 @@
     return out;
   }
 
+  // ---------- test runs ----------
+  // A run goes through a case step by step: blocks and repeats are written out, because each step
+  // needs its own result. It keeps its own copy of the steps, so a finished run still says what was
+  // tested after the case changes. Finished runs are Markdown files in runs/.
+
+  const RUN_OUTCOMES = ['passed', 'failed', 'blocked'];
+  const STEP_RESULTS = ['passed', 'failed', 'skipped']; // '' for a step the run never got to
+  const RUN_KEYS = new Set(['case', 'title', 'ado_id', 'result', 'environment', 'started', 'finished']);
+
+  /**
+   * The steps to go through: [{ action, expected, group, result, note }]. `group` says which block a
+   * step comes from, or which steps it repeats (in this run's own numbers), and where it is in it:
+   * { kind: 'block' | 'repeat', label, n, of }.
+   */
+  function runSteps(project, c) {
+    const rows = flatten(project, c, { blocks: 'inline', repeats: 'inline' }).filter(r => String(r.action).trim() || String(r.expected).trim());
+    const span = {};
+    rows.forEach((r, i) => { if (span[r.src]) span[r.src][1] = i; else span[r.src] = [i, i]; });
+    return rows.map((r, i) => {
+      const s = c.steps.find(o => o.id === r.src);
+      const [a, z] = span[r.src];
+      let action = r.action || '', expected = r.expected || '', label = '';
+      if (r.kind !== 'error' && s.type === 'use') label = r.block;
+      if (r.kind !== 'error' && s.type === 'repeat') {
+        const from = span[s.from], to = span[s.to];
+        const what = !from || !to ? 'earlier steps' : from[0] === to[1] ? `step ${from[0] + 1}` : `steps ${from[0] + 1}–${to[1] + 1}`;
+        label = `${what}${s.note ? ' ' + s.note.replace(/\s+/g, ' ') : ''}`;
+        // flatten puts the note in front of the first step; here the group's label says it.
+        if (i === a && s.note && action.startsWith(`(${s.note}) `)) action = action.slice(s.note.length + 3);
+        // It also adds the repeat's own expected result under the last step's. They often disagree
+        // ("as the manager": no banner this time), so say which is which.
+        const own = `\n${s.expected}`;
+        if (i === z && s.expected && expected.endsWith(own)) expected = `This time: ${s.expected}\nLast time: ${expected.slice(0, -own.length)}`;
+      }
+      return { action, expected, group: label ? { kind: s.type === 'use' ? 'block' : 'repeat', label, n: i - a + 1, of: z - a + 1 } : null, result: '', note: '' };
+    });
+  }
+
+  function runCounts(steps) {
+    const n = { passed: 0, failed: 0, skipped: 0, left: 0 };
+    for (const s of steps) n[s.result || 'left']++;
+    return n;
+  }
+
+  // What a run's steps add up to, when that's beyond doubt. '' means a person has to say: a skipped
+  // step may or may not matter.
+  function runOutcome(steps) {
+    const n = runCounts(steps);
+    return n.failed ? 'failed' : steps.length && n.passed === steps.length ? 'passed' : '';
+  }
+
+  /** The local time with its offset (2026-12-21T14:05:09-05:00), so it's right in any time zone. */
+  function localTime(d) {
+    const two = n => String(n).padStart(2, '0');
+    const off = -d.getTimezoneOffset();
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+      + `${off < 0 ? '-' : '+'}${two(Math.floor(Math.abs(off) / 60))}:${two(Math.abs(off) % 60)}`;
+  }
+
+  /** The file name for a run, without .md: 2026-12-21-1405-report-over-500. */
+  function runName(run) {
+    const slug = String(run.title || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
+    return `${run.started.slice(0, 10)}-${run.started.slice(11, 16).replace(':', '')}-${slug || 'run'}`;
+  }
+
+  // Lines inside a step's text that would read back as another step or field are escaped.
+  const RUN_LINE = /^\\*(?: ?\d+[.)](?:\s|$)| ?(?:expected|block|repeat|result|note)\s*:)/i;
+  const RUN_FIELD = /^(expected|block|repeat|result|note)\s*:\s?(.*)$/i;
+  const capital = w => w.charAt(0).toUpperCase() + w.slice(1);
+
+  function writeRun(run) {
+    const fm = writeFrontmatter([
+      ['case', run.case], ['title', run.title], ['ado_id', run.ado_id], ['result', capital(run.result || '')],
+      ['environment', run.environment], ['started', run.started], ['finished', run.finished],
+    ]);
+    const text = t => {
+      const [first, ...rest] = String(t || '').replace(/\r\n?/g, '\n').split('\n');
+      return [first, ...rest.map(l => escapeLine(l, RUN_LINE))].join('\n');
+    };
+    const steps = run.steps.map((s, i) => {
+      const [first, ...rest] = text(s.action).split('\n');
+      const more = [
+        ...rest,
+        s.expected ? `Expected: ${text(s.expected)}` : null,
+        s.group ? `${capital(s.group.kind)}: ${s.group.label} (${s.group.n} of ${s.group.of})` : null,
+        `Result: ${s.result ? capital(s.result) : 'Not run'}`,
+        s.note ? `Note: ${text(s.note)}` : null,
+      ].filter(l => l != null);
+      return `${i + 1}. ${first}`.trimEnd() + '\n' + indent(more.join('\n'));
+    });
+    return [fm, '', '## Notes', '', escapeText(run.notes || '', SECTION_LINE), '', '## Preconditions', '', escapeText(run.preconditions || '', SECTION_LINE), '', '## Steps', '', steps.join('\n')]
+      .join('\n').trimEnd() + '\n';
+  }
+
+  function parseRun(path, text) {
+    const { meta, body } = splitFrontmatter(text, RUN_KEYS);
+    const sections = splitSections(body);
+    const get = name => (sections.find(s => s.heading.toLowerCase() === name) || {}).content || '';
+    const steps = [];
+    let cur = null, field = 'action';
+    for (const raw of get('steps').split('\n')) {
+      const num = raw.match(/^\d+[.)](?:\s+(.*))?$/);
+      if (num) {
+        steps.push(cur = { action: num[1] || '', expected: '', group: null, result: '', note: '' });
+        field = 'action';
+        continue;
+      }
+      if (!cur) continue;
+      const line = raw.replace(/^ {1,3}/, '');
+      const m = line.match(RUN_FIELD);
+      if (!m) { if (field) cur[field] += '\n' + unescapeLine(line, RUN_LINE); continue; }
+      const key = m[1].toLowerCase();
+      field = key === 'expected' || key === 'note' ? key : null;
+      if (field) cur[field] = m[2];
+      else if (key === 'result') cur.result = STEP_RESULTS.includes(m[2].trim().toLowerCase()) ? m[2].trim().toLowerCase() : '';
+      else {
+        const g = m[2].match(/^(.*) \((\d+) of (\d+)\)\s*$/);
+        cur.group = { kind: key, label: g ? g[1] : m[2].trim(), n: g ? +g[2] : 1, of: g ? +g[3] : 1 };
+      }
+    }
+    for (const s of steps) for (const k of ['action', 'expected', 'note']) s[k] = trimBlank(s[k].split('\n')).join('\n');
+    const result = String(meta.result || '').toLowerCase();
+    // new Date() finds a date in almost anything ("x=1" is 2001), so only take what writeRun writes.
+    const time = v => (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(v || '') ? v : '');
+    return {
+      path, case: meta.case || '', title: meta.title || '', ado_id: meta.ado_id || '',
+      result: RUN_OUTCOMES.includes(result) ? result : '',
+      environment: meta.environment || '', started: time(meta.started), finished: time(meta.finished),
+      notes: unescapeText(get('notes'), SECTION_LINE), preconditions: unescapeText(get('preconditions'), SECTION_LINE), steps,
+    };
+  }
+
+  /** A run to paste into a bug or a message: the outcome, then every step with its result. `when` is the date as text. */
+  function runSummary(run, when) {
+    const n = runCounts(run.steps);
+    const count = [[n.passed, 'passed'], [n.failed, 'failed'], [n.skipped, 'skipped'], [n.left, 'not run']].filter(([k]) => k).map(([k, w]) => `${k} ${w}`).join(', ');
+    const head = `${capital(run.result || 'No result')}: ${run.title || 'Untitled test case'}${run.ado_id ? ` (ADO #${run.ado_id})` : ''}`;
+    const facts = [['Run', when], ['Environment', run.environment], ['Steps', count], ['Preconditions', run.preconditions], ['Notes', run.notes]].filter(([, v]) => v);
+    const word = s => (s.result ? s.result.toUpperCase() : 'NOT RUN');
+    // What was expected only matters where something went wrong.
+    const detail = s => [s.result === 'failed' && s.expected ? ['Expected', s.expected] : null, s.note ? [s.result === 'failed' ? 'What happened' : 'Note', s.note] : null].filter(Boolean);
+    const rich = new Set(['Preconditions', 'Expected']); // Markdown from the case; notes are plain text
+    const plain = ([k, v]) => (rich.has(k) ? inlineToPlain(v) : v);
+    const html = ([k, v]) => (rich.has(k) ? inlineToHtml(v) : escapeHtml(v).replace(/\n/g, '<br>'));
+    const pad = (t, by) => t.replace(/\n/g, '\n' + by);
+    return {
+      text: [head, ...facts.map(f => `${f[0]}: ${pad(plain(f), '  ')}`), '',
+        ...run.steps.map((s, i) => [`${i + 1}. ${pad(inlineToPlain(s.action), '   ')} [${word(s)}]`, ...detail(s).map(f => `   ${f[0]}: ${pad(plain(f), '   ')}`)].join('\n'))].join('\n'),
+      html: `<p><b>${escapeHtml(head)}</b></p><p>${facts.map(f => `<b>${f[0]}:</b> ${html(f)}`).join('<br>')}</p><ol>${
+        run.steps.map(s => `<li>${inlineToHtml(s.action)} <b>[${word(s)}]</b>${detail(s).map(f => `<br><b>${f[0]}:</b> ${html(f)}`).join('')}</li>`).join('')}</ol>`,
+    };
+  }
+
   // ---------- diff ----------
 
   function splitLines(text) {
@@ -944,6 +1098,7 @@
     createProject, blockTitleFn, resolveReferences, newStep, relatedOf, blockUsage, coverage,
     flatten, toGridTSV, extensionCase, toExtensionClip, toExtensionCheck, decodeReceipt, checkReceipt, decodeAdoClip, checkAdoCase,
     checkBridgeMessage, createTicketBook, workItemId, TICKET_MS, compareAdoCase, applyAdoChanges, summarizeAdoChanges, toCSV, lintCase, lintBlock, worstLevel, diffLines, hasTodo, stepTodos,
+    runSteps, runCounts, runOutcome, runName, writeRun, parseRun, runSummary, localTime,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Stepwise = api;
