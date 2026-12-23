@@ -357,6 +357,7 @@ duplicate titles) as you type.
 | `src/workspace.js` | The AGENTS.md, CLAUDE.md and commands added to test case folders, and the Work with AI prompts |
 | `src-tauri/` | The desktop app (Tauri): files, folder list, file watching, settings, opening the AI assistant and the browser ADO opens in, the browser extension's direct connection (`bridge.rs`), and copy mode's shortcut and Keep on top |
 | `test.js` | `node test.js` runs the format, export and workspace file tests; `cargo test` in `src-tauri/` runs the backend's |
+| `test-windows.mjs` | Runs the built app with the extension in Edge and Chrome on Windows; CI only, since it changes browser registrations and adds a Windows account |
 | `.github/workflows/` | CI, and release builds for macOS, Windows and Linux |
 
 ## License
