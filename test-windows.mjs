@@ -3,6 +3,8 @@
 // build with the browsers and makes a second Windows account to check that it's kept out.
 //
 //   node test-windows.mjs src-tauri\target\release\stepwise.exe
+//
+// The build must open its window's debugging port (9333), which ci.yml adds to its settings.
 
 import assert from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
@@ -79,8 +81,7 @@ const ask = async (msg, origin) => (await helper(frame(msg), origin)).reply;
 
 // ---------- Stepwise itself, driven through its window ----------
 
-const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` };
-const startApp = () => spawn(EXE, [], { env, stdio: 'ignore' });
+const startApp = () => spawn(EXE, [], { stdio: 'ignore' });
 
 async function inWindow(expression) {
   const page = await until('the Stepwise window', async () =>
@@ -109,7 +110,7 @@ async function quitApp() {
 async function openBrowser(exe) {
   const profile = mkdtempSync(join(tmpdir(), 'stepwise-browser-'));
   const p = spawn(exe, [`--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
-    '--no-first-run', '--no-default-browser-check', 'about:blank'], { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const waiting = new Map();
   let next = 0;
   let buf = Buffer.alloc(0);
