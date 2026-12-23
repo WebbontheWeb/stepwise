@@ -111,10 +111,10 @@ fn read_frame(input: &mut impl Read) -> Result<Value, String> {
 }
 
 /// Starts Stepwise (when the extension's "Open Stepwise" is clicked): the app bundle on macOS,
-/// otherwise this executable without arguments.
+/// otherwise this executable (or the AppImage it's in) without arguments.
 fn open_app() -> Result<(), String> {
     use std::process::{Command, Stdio};
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::browsers::lasting_exe()?;
     #[cfg(target_os = "macos")]
     if let Some(bundle) = exe.ancestors().find(|p| p.extension().is_some_and(|x| x == "app")) {
         return Command::new("/usr/bin/open").arg("-a").arg(bundle).status().map(|_| ()).map_err(|e| e.to_string());

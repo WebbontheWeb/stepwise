@@ -263,18 +263,34 @@ struct Watches {
 type Watcher = Arc<Mutex<Option<Watches>>>;
 type Subfolders = HashMap<PathBuf, Option<u128>>;
 
-/// Something that tells one folder from another at the same path: the inode on Unix, the
-/// creation time elsewhere.
+/// Something that tells one folder from another at the same path: the inode, or the file ID on
+/// Windows. Times won't do, since a folder and its replacement can be created in the same tick.
 fn dir_id(path: &Path) -> Option<u128> {
-    let meta = fs::symlink_metadata(path).ok().filter(|m| m.is_dir())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path).ok().filter(|m| m.is_dir())?;
         Some((u128::from(meta.dev()) << 64) | u128::from(meta.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos())
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES,
+        };
+        fs::symlink_metadata(path).ok().filter(|m| m.is_dir())?;
+        // Folders only open with "backup semantics". The handle closes again straight away.
+        let dir = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
+            return None;
+        }
+        Some((u128::from(info.dwVolumeSerialNumber) << 64) | (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow))
     }
 }
 
