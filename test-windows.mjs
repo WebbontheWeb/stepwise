@@ -139,11 +139,13 @@ async function openBrowser(exe) {
     async popup() {
       const { targetId } = await send('Target.createTarget', { url: `${ORIGIN}popup.html` });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-      return async expression => {
+      const run = async expression => {
         const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
         if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
         return r.result.value;
       };
+      await until('the popup page', () => run(`document.readyState === 'complete' && !!globalThis.chrome?.runtime?.id`));
+      return run;
     },
     async close() {
       const gone = new Promise(yes => p.on('exit', yes));
