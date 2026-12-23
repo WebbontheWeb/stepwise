@@ -50,3 +50,27 @@ jobs:
         working-directory: src-tauri
       - run: cargo test --locked
         working-directory: src-tauri
+
+  # Runs the built app, its helper and the extension in Edge and Chrome on a real Windows machine.
+  windows-connection:
+    name: Extension connection (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+      # A release build, since that's what people run (it has no console, unlike a debug build).
+      - run: cargo build --release --locked
+        working-directory: src-tauri
+      - run: node test-windows.mjs src-tauri/target/release/stepwise.exe
+        timeout-minutes: 10
