@@ -2,6 +2,8 @@
 /cases/
 /blocks/
 /stepwise.json
+/transcripts/
+/runs/
 *.csv
 
 # OS and editor files
@@ -12,3 +14,8 @@ Thumbs.db
 
 # Local Claude Code settings
 .claude/settings.local.json
+
+# Build output and dependencies
+node_modules/
+src-tauri/target/
+src-tauri/gen/

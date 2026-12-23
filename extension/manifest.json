@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Stepwise for Azure DevOps",
+  "version": "0.3.0",
+  "description": "Send test cases between Stepwise and Azure DevOps, by filling in and reading ADO's own Test Case form.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsY/LlKRGKYUEog5RUq5z9RLxIgI+taHgdq4vesEgFS0mKiiGJjo/xZlf8s3H0jtzb0YWOCGO7rFbRn39jov6In3+9DG4Vj09tDwboC5JQ+V0N+rwOvUDLorTImga4Zeu36kIH8bCVO9yxEMUipYQEH6GbbDECApolDmNVp/GN853xdWImCad0ev+OhXCP3VzCFPmjT5vg/ftC/xf760ikR15ASHshwDQToAEnn89DE+S6ys3X2OhgTuVXmnjty/SbJiMsBG/phXUNpnBPfX3Ozh8PkmcNz7bRHX3OLiR3UD53lk35IqxG68ICdQqCbzoRDkfw73f+eZzhy9iuKiehQIDAQAB",
+  "permissions": ["scripting", "nativeMessaging", "storage"],
+  "host_permissions": ["https://dev.azure.com/*", "https://*.visualstudio.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Stepwise", "default_popup": "popup.html" },
+  "content_scripts": [
+    {
+      "matches": ["https://dev.azure.com/*", "https://*.visualstudio.com/*"],
+      "js": ["payload.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
