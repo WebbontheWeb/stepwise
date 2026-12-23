@@ -203,6 +203,34 @@ fn registration_file(h: &Host) -> Option<PathBuf> {
     manifest_file(h).filter(|f| f.is_file())
 }
 
+/// The path to start this copy of Stepwise with later on, after it has closed. An AppImage runs
+/// from a temporary folder that goes away with it, and that another account could then recreate,
+/// so there it's the AppImage file itself.
+pub fn lasting_exe() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let var = |name| if cfg!(target_os = "linux") { std::env::var_os(name).map(PathBuf::from) } else { None };
+    lasting_path(exe, var("APPIMAGE").filter(|f| f.is_file()), var("APPDIR"))
+}
+
+/// `APPIMAGE` and `APPDIR` are inherited, so they only count when `exe` is inside `APPDIR`:
+/// otherwise they belong to another AppImage that started Stepwise, such as a terminal.
+fn lasting_path(exe: PathBuf, appimage: Option<PathBuf>, appdir: Option<PathBuf>) -> Result<PathBuf, String> {
+    let ours = appdir.is_some_and(|d| d.is_absolute() && exe.starts_with(d));
+    match appimage {
+        Some(file) if ours && file.is_absolute() && !in_appimage_folder(&file) => Ok(file),
+        _ if in_appimage_folder(&exe) => Err("Stepwise is running from a temporary folder, and couldn't find its AppImage file".into()),
+        _ => Ok(exe),
+    }
+}
+
+/// Inside a temporary folder that an AppImage is mounted or unpacked in while it runs.
+fn in_appimage_folder(path: &std::path::Path) -> bool {
+    path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name.starts_with(".mount_") || name.starts_with("appimage_extracted_")
+    })
+}
+
 fn manifest(exe: &std::path::Path) -> serde_json::Value {
     serde_json::json!({
         "name": crate::bridge::HOST_NAME,
@@ -318,7 +346,7 @@ pub struct Connection {
 
 #[tauri::command]
 pub fn connection_status() -> Vec<Connection> {
-    let exe = std::env::current_exe().ok();
+    let exe = lasting_exe().ok();
     HOSTS
         .iter()
         .map(|h| {
@@ -341,7 +369,7 @@ pub fn connection_status() -> Vec<Connection> {
 /// this user's part of the registry.
 #[tauri::command]
 pub fn connect_browsers() -> Result<Vec<Connection>, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = lasting_exe()?;
     for h in HOSTS {
         let known = KNOWN.iter().find(|k| k.id == h.id).unwrap();
         if locate(known).is_some() {
@@ -362,12 +390,13 @@ pub fn disconnect_browsers() -> Vec<Connection> {
 
 /// At start: a registration that points at a Stepwise that no longer exists (the app was moved
 /// or replaced) is pointed at this one. One that points at another copy that still exists (say,
-/// a development build beside the installed app) is left alone.
+/// a development build beside the installed app) is left alone, unless it's in an AppImage's
+/// temporary folder, where whatever is there now may not be Stepwise.
 pub fn repair_connections() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = lasting_exe() else { return };
     for h in HOSTS {
         if let Some(path) = registered(h) {
-            if path != exe && !path.exists() {
+            if path != exe && (!path.exists() || in_appimage_folder(&path)) {
                 let _ = register(h, &exe);
             }
         }
@@ -384,6 +413,25 @@ mod connection_tests {
         assert_eq!(m["name"], crate::bridge::HOST_NAME);
         assert_eq!(m["type"], "stdio");
         assert_eq!(m["allowed_origins"], serde_json::json!([crate::bridge::EXTENSION_ORIGIN]));
+    }
+
+    #[test]
+    fn appimages_are_registered_by_their_own_file() {
+        let p = |s: &str| PathBuf::from(s);
+        // Rooted for the system the test runs on, since Windows paths need a drive to be absolute.
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let mounted = p(&format!("{root}/tmp/.mount_StepwiAbc123/usr/bin/stepwise"));
+        let dir = p(&format!("{root}/tmp/.mount_StepwiAbc123"));
+        let file = p(&format!("{root}/home/me/Stepwise.AppImage"));
+        let installed = p(&format!("{root}/usr/bin/stepwise"));
+        assert_eq!(lasting_path(mounted.clone(), Some(file.clone()), Some(dir.clone())), Ok(file.clone()));
+        // Without its file, or with another AppImage's settings, a temporary path is refused.
+        assert!(lasting_path(mounted.clone(), None, Some(dir.clone())).is_err());
+        assert!(lasting_path(mounted, Some(file.clone()), Some(p(&format!("{root}/tmp/.mount_Other")))).is_err());
+        // An installed Stepwise started from another AppImage keeps its own path.
+        assert_eq!(lasting_path(installed.clone(), Some(file), Some(dir)), Ok(installed.clone()));
+        assert_eq!(lasting_path(installed.clone(), None, None), Ok(installed));
+        assert!(in_appimage_folder(&p("/tmp/appimage_extracted_0123/usr/bin/stepwise")));
     }
 
     #[test]
