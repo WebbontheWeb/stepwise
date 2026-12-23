@@ -82,8 +82,11 @@ or on Windows a private named pipe
   ADO noticing; fill, save (the page moves to `/_workitems/edit/<id>` without reloading), and
   update (rewrite, empty, add and delete steps through the grid's own commands).
 
-Not checked yet: Chrome (only Edge so far), Linux, Windows (it builds and type-checks, but hasn't
-been run there), a work item opened as a dialog from a board, and shared steps and read-only forms
+On Windows, CI runs the built app with the extension in Edge and Chrome (`test-windows.mjs`):
+Connect and Disconnect, messages both ways, Open Stepwise, what the helper refuses, and that another
+Windows account can't open the pipe or read its name. It doesn't open ADO.
+
+Not checked yet: ADO's pages in Chrome or on Windows (only Edge on macOS so far), Linux, a work item opened as a dialog from a board, and shared steps and read-only forms
 (both are refused, but spotting shared-step rows is a guess).
 
 ## Not done
